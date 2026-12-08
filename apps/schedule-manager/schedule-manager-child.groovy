@@ -87,6 +87,12 @@
  *                     - Copy schedules or link them across compatible devices for synchronized editing
  *                     - Show linked-group membership
  *                     - Fix null pointer 'only run when switch is set' is set with no switch selected
+ *  3.8.0 - 2026-12-08 - Add "Custom" device type to run any device command on a schedule (like Rule Machine's custom command action)
+ *                       - New optional "Select Devices for Custom Commands" input accepts any device
+ *                       - Choose the command and its parameters per schedule; enum parameters show their allowed values
+ *                       - Commands and parameters are validated when saved, copied, and run
+ *                       - Restore after reboot/mode change defaults to off for custom command schedules
+ *                     - Fix copy schedule error response being empty when the source schedule is not found
  */
 
 import groovy.json.JsonOutput
@@ -98,7 +104,7 @@ import org.quartz.CronExpression
 
 def titleVersion() {
     state.name = "Schedule Manager"
-    state.version = "3.7.0"
+    state.version = "3.8.0"
 }
 
 definition(
@@ -127,17 +133,33 @@ def mainPage() {
 
     if (state.devices == null) state.devices = [:]
 
-    if (logEnableBool) { logDebug "Main Page Refresh. Devices: ${devices}" }
+    if (logEnableBool) { logDebug "Main Page Refresh. Devices: ${devices}; Custom Command Devices: ${customDevices}" }
 
     dynamicPage(name: "mainPage", title: "", install: true, uninstall: true) {
         displayTitle()
 
         section(getFormat("header", "Initial Set-Up"), hideable: true, hidden: hide) {
             input name: "appName", type: "string", title: "<b>Name this App</b>", required: true, submitOnChange: true, width: 3
-            input "devices", "capability.windowShade, capability.switch, capability.SwitchLevel, capability.doubleTapableButton, capability.holdableButton, capability.pushableButton, capability.releasableButton, capability.lock, capability.garageDoorControl", title: "<b>Select Devices</b>", required: true, multiple: true, submitOnChange: true, width: 6
+            input "devices", "capability.windowShade, capability.switch, capability.SwitchLevel, capability.doubleTapableButton, capability.holdableButton, capability.pushableButton, capability.releasableButton, capability.lock, capability.garageDoorControl", title: "<b>Select Devices</b>", required: !customDevices, multiple: true, submitOnChange: true, width: 6
+            input "customDevices", "capability.*", title: "<b>Select Devices for Custom Commands</b> (optional)<br><small>Any device can be scheduled to run one of its commands, such as a vacuum's start/scene or an alarm's setMode.</small>", required: false, multiple: true, submitOnChange: true, width: 6
 
-            devices.each { dev ->
+            getSelectedDevices().each { dev ->
                 if (!state.devices["$dev.id"]) {
+                    // Devices that were only selected for custom commands start as "Custom"
+                    boolean customOnly = !devices?.find { it.id?.toString() == dev.id?.toString() }
+                    if (customOnly) {
+                        def customSchedule = generateDefaultSchedule()
+                        customSchedule.restore = false
+                        state.devices["$dev.id"] = [
+                            zone: 0,
+                            capability: "Custom",
+                            schedules: [
+                                (UUID.randomUUID().toString()): customSchedule
+                            ],
+                        ]
+                        return
+                    }
+
                     def isButton = dev.capabilities.find { it.name in ["PushableButton", "HoldableButton", "DoubleTapableButton", "ReleasableButton"] } != null
                     def isLock = dev.capabilities.find { it.name == "Lock" } != null
                     def isDoor = dev.capabilities.find { it.name == "GarageDoorControl" } != null
@@ -190,11 +212,12 @@ def mainPage() {
         }
 
         section {
-            if (devices) {
+            List selectedDevices = getSelectedDevices()
+            if (selectedDevices) {
                 def devicesToRemove = []
                 state.devices.each { deviceId, deviceConfig ->
                     // If the device ID is not in the currently selected devices, mark it for removal
-                    if (!devices.find { it.id == deviceId }) {
+                    if (!selectedDevices.find { it.id == deviceId }) {
                         devicesToRemove << deviceId
                     }
                 }
@@ -245,6 +268,7 @@ def mainPage() {
             paragraph """
                 <ul>
                     <li>Use for any switch, outlet, dimmer, shade, button, lock, or garage door/gate. WindowShade devices are supported directly. Add as many as you want to the table.</li>
+                    <li>Optional: Run any device command (such as a vacuum scene or an alarm's setMode) by selecting the device under 'Select Devices for Custom Commands', or by clicking a device's Type and choosing 'Custom'. Click 'Select Command' to pick the command and its parameters. Restore after reboot/mode change is off by default for these schedules.</li>
                     <li>In order to use this app, you must enable OAuth. This can be done by opening the Hubitat sidenav and clicking 'Apps Code'. Find 'Schedule Manager (Child App)' and click it. This opens code editor. On the top right, click the three stacked dots to open the menu and select 'OAuth' > 'Enable OAuth in App'.</li>
                     <li>If you ever update your OAuth token, you must click 'Refresh OAuth Token' in the 'Advanced Options' of this instance in order for the app to get the new token.</li>
                     <li>Enter Start time in 24 hour format.</li>
@@ -308,6 +332,14 @@ mappings {
 
     path("/updateDoorAction") {
         action: [POST: "updateDoorAction"]
+    }
+
+    path("/getCustomCommands") {
+        action: [GET: "getCustomCommands"]
+    }
+
+    path("/updateCustomCommand") {
+        action: [POST: "updateCustomCommand"]
     }
 
     path("/getScheduleTable") {
@@ -472,6 +504,50 @@ def updateDoorAction() {
     render contentType: "application/json", data: JsonOutput.toJson([success: true])
 }
 
+// Returns the selected device's commands (with normalized parameter metadata) and the
+// schedule's current command so the custom command popup can render its inputs.
+def getCustomCommands() {
+    String deviceId = params.deviceId?.toString()
+    String scheduleId = params.scheduleId?.toString()
+    def dev = findSelectedDevice(deviceId)
+    def schedule = state.devices[deviceId]?.schedules?.get(scheduleId)
+    if (!dev || !schedule) {
+        return render(contentType: "application/json", data: JsonOutput.toJson([success: false, error: "Device or schedule not found"]))
+    }
+
+    render contentType: "application/json", data: JsonOutput.toJson([
+            success : true,
+            device  : dev.toString(),
+            commands: getCustomCommandDefinitions(dev),
+            current : [command: schedule.customCommand, args: schedule.customArgs ?: []]
+    ])
+}
+
+def updateCustomCommand() {
+    logDebug "updateCustomCommand called with args ${request.JSON}"
+    def json = request.JSON
+    String deviceId = json.deviceId?.toString()
+    String scheduleId = json.scheduleId?.toString()
+    String command = json.command?.toString()
+    List args = (json.args instanceof List) ? json.args.collect { it == null ? "" : it.toString() } : []
+
+    def dev = findSelectedDevice(deviceId)
+    def schedule = state.devices[deviceId]?.schedules?.get(scheduleId)
+    if (!dev || !schedule) {
+        return render(contentType: "application/json", data: JsonOutput.toJson([success: false, error: "Device or schedule not found"]))
+    }
+
+    Map result = prepareCustomCommand(dev, command, args)
+    if (result.error) {
+        return render(contentType: "application/json", data: JsonOutput.toJson([success: false, error: result.error]))
+    }
+
+    schedule.customCommand = command
+    schedule.customArgs = trimTrailingEmptyArgs(args)
+    syncLinkedSchedules(deviceId, scheduleId)
+    render contentType: "application/json", data: JsonOutput.toJson([success: true, display: formatCustomCommand(schedule, dev)])
+}
+
 def getScheduleTable() {
     render contentType: "text/html", data: renderScheduleTableMarkup()
 }
@@ -490,7 +566,7 @@ def getLinkedScheduleGroup() {
         state.devices.each { memberDeviceId, memberConfig ->
             memberConfig.schedules?.each { memberScheduleId, memberSchedule ->
                 if (memberSchedule?.linkGroup?.toString() == linkGroup) {
-                    def memberDevice = devices.find { it.id?.toString() == memberDeviceId?.toString() }
+                    def memberDevice = findSelectedDevice(memberDeviceId)
                     members << [
                             device : memberDevice?.toString() ?: memberDeviceId.toString(),
                             time   : getLinkedScheduleTimeLabel(memberSchedule),
@@ -548,7 +624,7 @@ def getCopyTargetDevices() {
     if (sourceCapability) {
         state.devices.each { targetId, targetConfig ->
             if (targetId != sourceDeviceId && targetConfig.capability == sourceCapability) {
-                def targetDevice = devices.find { it.id == targetId }
+                def targetDevice = findSelectedDevice(targetId)
                 if (targetDevice) {
                     result[targetId] = targetDevice.toString()
                 }
@@ -564,6 +640,9 @@ private LinkedHashMap<String, Object> cloneScheduleForCopy(Map source) {
     def copy = new LinkedHashMap(source)
     if (source.secondaryTime instanceof Map) {
         copy.secondaryTime = new LinkedHashMap(source.secondaryTime)
+    }
+    if (source.customArgs instanceof List) {
+        copy.customArgs = new ArrayList(source.customArgs)
     }
     return copy
 }
@@ -612,6 +691,269 @@ private String getButtonScheduleValidationError(Map schedule, targetDevice) {
     }
 
     return null
+}
+
+//**** Custom Command Helpers ****//
+
+// All devices this instance schedules: the standard device input plus devices that
+// were selected only for custom commands. A device picked in both appears once.
+private List getSelectedDevices() {
+    List selected = []
+    Set<String> seen = [] as Set
+    (devices ?: []).each { dev -> if (seen.add(dev.id.toString())) selected << dev }
+    (customDevices ?: []).each { dev -> if (seen.add(dev.id.toString())) selected << dev }
+    return selected
+}
+
+private findSelectedDevice(deviceId) {
+    if (deviceId == null) return null
+    String id = deviceId.toString()
+    return getSelectedDevices().find { it.id?.toString() == id }
+}
+
+// Normalizes a device's commands into a sorted list of
+// [name, params: [[name, label, type, required, description, options, min, max]]].
+// Drivers can declare the same command twice (capability + custom definition);
+// these are merged, keeping the first definition and combining enum choices.
+private List<Map> getCustomCommandDefinitions(dev) {
+    Map<String, Map> byName = [:]
+    dev?.getSupportedCommands()?.each { cmd ->
+        String name = cmd?.name?.toString()
+        if (!name) return
+
+        List<Map> params = []
+        List rawParams = []
+        try {
+            rawParams = cmd.parameters ?: []
+        } catch (Exception ignored) {
+            rawParams = []
+        }
+        if (rawParams) {
+            rawParams.eachWithIndex { p, idx -> params << normalizeCommandParameter(p instanceof Map ? p : [type: p?.toString()], idx) }
+        } else {
+            (cmd.arguments ?: []).eachWithIndex { t, idx -> params << normalizeCommandParameter([type: t?.toString()], idx) }
+        }
+
+        Map existing = byName[name]
+        if (!existing) {
+            byName[name] = [name: name, params: params]
+        } else {
+            params.eachWithIndex { p, idx ->
+                Map current = idx < existing.params.size() ? existing.params[idx] : null
+                if (current == null) {
+                    existing.params << p
+                } else if (current.type == "ENUM" && p.type == "ENUM") {
+                    p.options.each { opt ->
+                        if (!current.options.find { it.value == opt.value }) current.options << opt
+                    }
+                }
+            }
+        }
+    }
+    return byName.values().sort { it.name.toLowerCase() }
+}
+
+private Map normalizeCommandParameter(Map raw, int index) {
+    String rawName = raw?.name?.toString()
+    boolean required = raw?.required == true || (rawName?.endsWith("*") ?: false)
+    String label = rawName
+    while (label?.endsWith("*")) {
+        label = label.substring(0, label.length() - 1)
+    }
+    label = label?.trim()
+    String type = (raw?.type ?: "STRING").toString().toUpperCase()
+
+    List<Map> options = []
+    if (type == "ENUM") {
+        def constraints = raw?.constraints
+        if (constraints instanceof Map) {
+            constraints.each { k, v -> options << [value: k.toString(), label: (v ?: k).toString()] }
+        } else if (constraints instanceof Collection) {
+            constraints.each { c ->
+                if (c instanceof Map) {
+                    c.each { k, v -> options << [value: k.toString(), label: (v ?: k).toString()] }
+                } else if (c != null) {
+                    options << [value: c.toString(), label: c.toString()]
+                }
+            }
+        }
+    }
+
+    BigDecimal min = null
+    BigDecimal max = null
+    def range = raw?.range?.toString()
+    if (range && range.contains("..")) {
+        int separator = range.indexOf("..")
+        List<String> parts = [range.substring(0, separator), range.substring(separator + 2)]
+        if (parts.size() == 2) {
+            try { min = parts[0].trim().toBigDecimal() } catch (Exception ignored) {}
+            try { max = parts[1].trim().toBigDecimal() } catch (Exception ignored) {}
+        }
+    }
+
+    return [
+            name       : label ?: "Parameter ${index + 1}",
+            type       : type,
+            required   : required,
+            description: raw?.description?.toString(),
+            options    : options,
+            min        : min,
+            max        : max
+    ]
+}
+
+private List trimTrailingEmptyArgs(List args) {
+    List trimmed = new ArrayList(args ?: [])
+    while (trimmed && (trimmed[-1] == null || trimmed[-1].toString() == "")) {
+        trimmed.remove(trimmed.size() - 1)
+    }
+    return trimmed
+}
+
+// Validates a command and its raw (string) arguments against the device's current
+// command definitions and converts each argument to the parameter's declared type.
+// Returns [error: String] on failure, or [args: List] ready to pass to the device.
+private Map prepareCustomCommand(dev, String command, List rawArgs) {
+    if (!command) {
+        return [error: "no command is selected"]
+    }
+    Map definition = getCustomCommandDefinitions(dev).find { it.name == command }
+    if (!definition) {
+        return [error: "does not support the '${command}' command"]
+    }
+
+    List args = trimTrailingEmptyArgs(rawArgs)
+    List<Map> params = definition.params ?: []
+    if (args.size() > params.size()) {
+        return [error: "'${command}' accepts ${params.size()} parameter${params.size() == 1 ? '' : 's'}, but ${args.size()} were provided"]
+    }
+
+    List converted = []
+    for (int i = 0; i < params.size(); i++) {
+        Map param = params[i]
+        String raw = i < args.size() ? args[i]?.toString() : null
+        boolean empty = raw == null || raw == ""
+
+        if (empty) {
+            if (param.required) {
+                return [error: "parameter '${param.name}' is required"]
+            }
+            if (i < args.size()) converted << null
+            continue
+        }
+
+        switch (param.type) {
+            case "NUMBER":
+            case "DECIMAL":
+                BigDecimal number
+                try {
+                    number = raw.trim().toBigDecimal()
+                } catch (Exception ignored) {
+                    return [error: "parameter '${param.name}' must be a number"]
+                }
+                if (param.min != null && number < param.min) return [error: "parameter '${param.name}' must be at least ${param.min}"]
+                if (param.max != null && number > param.max) return [error: "parameter '${param.name}' must be at most ${param.max}"]
+                if (param.type == "NUMBER" && number.stripTrailingZeros().scale() <= 0) {
+                    // Prefer Integer (what most drivers expect); a ternary would promote both branches to Long
+                    long whole = number.longValue()
+                    if (whole >= -2147483648L && whole <= 2147483647L) {
+                        converted << Integer.valueOf((int) whole)
+                    } else {
+                        converted << Long.valueOf(whole)
+                    }
+                } else {
+                    converted << number
+                }
+                break
+            case "ENUM":
+                if (param.options && !param.options.find { it.value == raw }) {
+                    return [error: "'${raw}' is not a valid choice for parameter '${param.name}' (choices: ${param.options.collect { it.value }.join(', ')})"]
+                }
+                converted << raw
+                break
+            case "JSON_OBJECT":
+            case "COLOR_MAP":
+                try {
+                    converted << new groovy.json.JsonSlurper().parseText(raw)
+                } catch (Exception ignored) {
+                    return [error: "parameter '${param.name}' must be valid JSON"]
+                }
+                break
+            default:
+                // STRING/TEXT and unknown types are passed through exactly as entered
+                converted << raw
+                break
+        }
+    }
+
+    return [args: converted]
+}
+
+// Calls a device command by name with an explicit argument count, avoiding
+// spread/reflection constructs the Hubitat sandbox may not allow.
+private void invokeDeviceCommand(dev, String command, List args) {
+    switch (args.size()) {
+        case 0: dev."$command"(); break
+        case 1: dev."$command"(args[0]); break
+        case 2: dev."$command"(args[0], args[1]); break
+        case 3: dev."$command"(args[0], args[1], args[2]); break
+        case 4: dev."$command"(args[0], args[1], args[2], args[3]); break
+        case 5: dev."$command"(args[0], args[1], args[2], args[3], args[4]); break
+        case 6: dev."$command"(args[0], args[1], args[2], args[3], args[4], args[5]); break
+        default: throw new IllegalArgumentException("commands with more than 6 parameters are not supported")
+    }
+}
+
+// Runs a schedule's custom command on a device. Returns null on success, or the
+// reason it did not run (also logged).
+private String runCustomCommand(dev, Map schedule, String context) {
+    Map prepared = prepareCustomCommand(dev, schedule?.customCommand?.toString(), schedule?.customArgs ?: [])
+    if (prepared.error) {
+        logError "Cannot ${context} custom command for ${dev}: ${prepared.error}"
+        return prepared.error
+    }
+    try {
+        invokeDeviceCommand(dev, schedule.customCommand.toString(), prepared.args)
+        logDebug "${dev} ${context}: ${formatCustomCommand(schedule, dev)}"
+        return null
+    } catch (Exception e) {
+        logError "Custom command ${formatCustomCommand(schedule, dev)} failed for ${dev}: ${e.message}"
+        return e.message ?: "command failed"
+    }
+}
+
+// Human-readable form of a schedule's command, e.g. setMode("Home") or setVolume(50).
+// When the device is given, its parameter types decide which values are quoted.
+private String formatCustomCommand(Map schedule, dev = null) {
+    String command = schedule?.customCommand?.toString()
+    if (!command) return null
+    List args = trimTrailingEmptyArgs(schedule.customArgs ?: [])
+    List<Map> params = dev ? (getCustomCommandDefinitions(dev).find { it.name == command }?.params ?: []) : []
+    List<String> formatted = []
+    args.eachWithIndex { arg, idx ->
+        String value = arg == null ? "" : arg.toString()
+        String type = idx < params.size() ? params[idx].type : null
+        boolean numeric = type ? (type in ["NUMBER", "DECIMAL"]) : (value ==~ /-?\d+(\.\d+)?/)
+        if (value == "") {
+            formatted << "null"
+        } else if (numeric || type in ["JSON_OBJECT", "COLOR_MAP"]) {
+            formatted << value
+        } else {
+            formatted << "\"${value}\""
+        }
+    }
+    String argText = formatted.join(", ")
+    return "${command}(${argText})"
+}
+
+private String escapeHtmlText(value) {
+    if (value == null) return ""
+    return value.toString()
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&#39;")
 }
 
 // If this schedule is linked to others (shares a linkGroup), mirror every field
@@ -708,12 +1050,12 @@ def copyScheduleToDevices() {
     def sourceCapability = state.devices[sourceDeviceId]?.capability
 
     if (!sourceSchedule) {
-        render contentType: "application/json", data: JsonOutput.toJson([success: false, error: "Source schedule not found"])
-        return
+        // A mapping handler's return value is its response, so return the render result
+        return render(contentType: "application/json", data: JsonOutput.toJson([success: false, error: "Source schedule not found"]))
     }
 
     if (sourceCapability == "Button") {
-        def sourceDevice = devices?.find { it.id?.toString() == sourceDeviceId?.toString() }
+        def sourceDevice = findSelectedDevice(sourceDeviceId)
         ensureButtonScheduleDefaults(sourceSchedule, sourceDevice)
     }
 
@@ -725,7 +1067,7 @@ def copyScheduleToDevices() {
     List skippedTargets = []
     targetDeviceIds.each { targetId ->
         def targetConfig = state.devices[targetId]
-        def targetDevice = devices.find { it.id == targetId }
+        def targetDevice = findSelectedDevice(targetId)
         String targetName = targetDevice?.toString() ?: targetId.toString()
 
         // Only copy onto devices of the same capability, to keep fields meaningful
@@ -747,6 +1089,16 @@ def copyScheduleToDevices() {
 
         if (sourceCapability == "Button") {
             String validationError = getButtonScheduleValidationError(sourceSchedule, targetDevice)
+            if (validationError) {
+                skippedTargets << [deviceId: targetId, device: targetName, reason: validationError]
+                return
+            }
+        }
+
+        // Custom commands are device-specific; only copy onto devices that support the
+        // same command with the same (valid) parameters.
+        if (sourceCapability == "Custom" && sourceSchedule.customCommand) {
+            String validationError = prepareCustomCommand(targetDevice, sourceSchedule.customCommand.toString(), sourceSchedule.customArgs ?: []).error
             if (validationError) {
                 skippedTargets << [deviceId: targetId, device: targetName, reason: validationError]
                 return
@@ -1076,6 +1428,10 @@ String loadScript() {
                 const element = document.createElement('div');
                 element.textContent = value == null ? '' : String(value);
                 return element.innerHTML;
+            }
+
+            function escapeAttr(value) {
+                return escapeHtml(value).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
             }
 
             function linkedScheduleGroupPopup(deviceId, scheduleId, groupLabel) {
@@ -1421,6 +1777,117 @@ String loadScript() {
                 xhr.send(data);
             }
 
+            // Custom command popup: pick any device command and fill in its parameters
+            function customCommandPopup(deviceId, scheduleId) {
+                const url = '/apps/api/${app.id}/getCustomCommands?access_token=${state.accessToken}' +
+                    '&deviceId=' + encodeURIComponent(deviceId) + '&scheduleId=' + encodeURIComponent(scheduleId) +
+                    '&_=' + Date.now();
+
+                fetch(url)
+                    .then(response => {
+                        if (!response.ok) throw new Error('Request failed with status ' + response.status);
+                        return response.json();
+                    })
+                    .then(result => {
+                        if (!result.success) {
+                            showPopup('Custom Command', '<p style="color:#C62828">' + escapeHtml(result.error || 'Unable to load commands.') + '</p>', null);
+                            return;
+                        }
+
+                        const commands = Array.isArray(result.commands) ? result.commands : [];
+                        const current = result.current || {};
+                        const currentArgs = Array.isArray(current.args) ? current.args : [];
+
+                        let content = '<label class="popup-label">Command</label>';
+                        content += '<select class="popup-input" id="customCommandSelect">';
+                        content += '<option value="">Select a command</option>';
+                        commands.forEach(command => {
+                            const selected = command.name === current.command ? ' selected' : '';
+                            content += '<option value="' + escapeAttr(command.name) + '"' + selected + '>' + escapeHtml(command.name) + '</option>';
+                        });
+                        content += '</select>';
+                        content += '<div id="customCommandParams" style="text-align:left"></div>';
+                        content += '<p id="customCommandError" style="color:#C62828;font-size:13px;margin-top:8px;display:none"></p>';
+
+                        const popup = showPopup('Custom Command for ' + (result.device || 'Device'), content, (popupEl) => {
+                            const select = popupEl.querySelector('#customCommandSelect');
+                            const errorEl = popupEl.querySelector('#customCommandError');
+                            if (!select.value) {
+                                errorEl.innerText = 'Select a command.';
+                                errorEl.style.display = 'block';
+                                return;
+                            }
+                            const args = Array.from(popupEl.querySelectorAll('.customCommandArg')).map(input => input.value);
+
+                            var xhr = new XMLHttpRequest();
+                            xhr.open('POST', '/apps/api/${app.id}/updateCustomCommand?access_token=${state.accessToken}', true);
+                            xhr.setRequestHeader('Content-Type', 'application/json');
+                            xhr.onreadystatechange = function() {
+                                if (xhr.readyState !== 4) return;
+                                let response = null;
+                                try { response = JSON.parse(xhr.responseText); } catch (e) { response = null; }
+                                if (xhr.status === 200 && response && response.success) {
+                                    hidePopup();
+                                    refreshScheduleTable();
+                                } else {
+                                    errorEl.innerText = (response && response.error) ? response.error : 'Unable to save command.';
+                                    errorEl.style.display = 'block';
+                                }
+                            };
+                            xhr.send(JSON.stringify({
+                                deviceId: deviceId,
+                                scheduleId: scheduleId,
+                                command: select.value,
+                                args: args
+                            }));
+                        });
+
+                        const renderParams = (useCurrentArgs) => {
+                            const select = popup.querySelector('#customCommandSelect');
+                            const container = popup.querySelector('#customCommandParams');
+                            const command = commands.find(c => c.name === select.value);
+                            const params = command && Array.isArray(command.params) ? command.params : [];
+                            let html = '';
+                            if (command && params.length === 0) {
+                                html = '<p style="font-size:12px;color:#757575;margin-top:8px">This command has no parameters.</p>';
+                            }
+                            params.forEach((param, index) => {
+                                const value = useCurrentArgs && index < currentArgs.length && currentArgs[index] != null ? String(currentArgs[index]) : '';
+                                const requiredMark = param.required ? ' <span style="color:#C62828">*</span>' : '';
+                                html += '<label class="popup-label" style="margin-top:10px">' + escapeHtml(param.name) + requiredMark +
+                                    ' <span style="font-weight:normal;color:#757575;font-size:12px">(' + escapeHtml(String(param.type).toLowerCase()) + ')</span></label>';
+                                if (param.type === 'ENUM' && Array.isArray(param.options) && param.options.length > 0) {
+                                    html += '<select class="popup-input customCommandArg" data-index="' + index + '">';
+                                    html += '<option value=""' + (value === '' ? ' selected' : '') + '>' + (param.required ? 'Select a value' : 'None') + '</option>';
+                                    param.options.forEach(option => {
+                                        const selected = option.value === value ? ' selected' : '';
+                                        html += '<option value="' + escapeAttr(option.value) + '"' + selected + '>' + escapeHtml(option.label) + '</option>';
+                                    });
+                                    html += '</select>';
+                                } else if (param.type === 'NUMBER' || param.type === 'DECIMAL') {
+                                    const min = param.min != null ? ' min="' + escapeAttr(param.min) + '"' : '';
+                                    const max = param.max != null ? ' max="' + escapeAttr(param.max) + '"' : '';
+                                    html += '<input type="number" step="any" class="popup-input customCommandArg" data-index="' + index + '" value="' + escapeAttr(value) + '"' + min + max + '>';
+                                } else {
+                                    html += '<input type="text" class="popup-input customCommandArg" data-index="' + index + '" value="' + escapeAttr(value) + '">';
+                                }
+                                if (param.description) {
+                                    html += '<p style="font-size:12px;color:#757575;margin-top:3px">' + escapeHtml(param.description) + '</p>';
+                                }
+                            });
+                            container.innerHTML = html;
+                            popup.querySelector('#customCommandError').style.display = 'none';
+                        };
+
+                        popup.querySelector('#customCommandSelect').addEventListener('change', () => renderParams(false));
+                        renderParams(true);
+                    })
+                    .catch(error => {
+                        console.error('Error fetching custom commands:', error);
+                        showPopup('Custom Command', '<p style="color:#C62828">Unable to load commands.</p>', null);
+                    });
+            }
+
             // Door action change (garage door/gate)
             function doorActionChange(deviceId, scheduleId, value) {
                 var xhr = new XMLHttpRequest();
@@ -1647,7 +2114,12 @@ String displayTable() {
     // Add/Remove Run Times
     if (state.addRunTime) {
         def deviceId = state.addRunTime
-        state.devices[deviceId].schedules[UUID.randomUUID().toString()] = generateDefaultSchedule()
+        def newSchedule = generateDefaultSchedule()
+        if (state.devices[deviceId].capability == "Custom") {
+            // Re-running an arbitrary command (e.g. starting a vacuum) after a reboot is rarely wanted
+            newSchedule.restore = false
+        }
+        state.devices[deviceId].schedules[UUID.randomUUID().toString()] = newSchedule
         state.remove("addRunTime")
     }
 
@@ -1657,7 +2129,11 @@ String displayTable() {
         clearOrphanedLinkGroups()
 
         if (state.devices[deviceId].schedules.size() == 0) {
-            state.devices[deviceId].schedules[UUID.randomUUID().toString()] = generateDefaultSchedule()
+            def newSchedule = generateDefaultSchedule()
+            if (state.devices[deviceId].capability == "Custom") {
+                newSchedule.restore = false
+            }
+            state.devices[deviceId].schedules[UUID.randomUUID().toString()] = newSchedule
         }
         state.remove("removeRunTime")
     }
@@ -1772,6 +2248,21 @@ String displayTable() {
         state.remove("setCapabilityDoor")
     }
 
+    if (state.setCapabilityCustom) {
+        def deviceId = state.setCapabilityCustom
+        boolean changed = state.devices[deviceId].capability != "Custom"
+        unlinkDeviceSchedulesForCapabilityChange(deviceId, "Custom")
+        state.devices[deviceId].capability = "Custom"
+        state.devices[deviceId].schedules.each { _, sched ->
+            sched.skipComparison = "-"
+            if (changed) {
+                // Restore settings were chosen for the previous type; custom commands default to not restoring
+                sched.restore = false
+            }
+        }
+        state.remove("setCapabilityCustom")
+    }
+
     // Desired State
     if (state.desiredState) {
         def (deviceId, scheduleId) = state.desiredState.tokenize('|')
@@ -1882,7 +2373,8 @@ String renderScheduleTableMarkup() {
     }
 
     int zone = 0
-    devices.sort { it.displayName.toLowerCase() }.each { dev ->
+    List tableDevices = getSelectedDevices()
+    tableDevices.sort { it.displayName.toLowerCase() }.each { dev ->
         zone += 1
 
         //**** Setup 'Device' Section of Table ****//
@@ -1917,19 +2409,19 @@ String renderScheduleTableMarkup() {
         }
 
         List<String> spanCellClasses = ["no-group-highlight"]
-        if (zone != devices.size()) {
+        if (zone != tableDevices.size()) {
             spanCellClasses << "prominent-border-bottom"
         }
         String spanClassAttr = "class='${spanCellClasses.join(' ')}'"
 
         List<String> deviceCellClasses = ["device-link", "no-group-highlight"]
-        if (zone != devices.size()) {
+        if (zone != tableDevices.size()) {
             deviceCellClasses << "prominent-border-bottom"
         }
         String deviceCellClassAttr = "class='${deviceCellClasses.join(' ')}'"
 
         List<String> addNewCellClasses = ["no-group-highlight", "prominent-border-right"]
-        if (zone != devices.size()) {
+        if (zone != tableDevices.size()) {
             addNewCellClasses << "prominent-border-bottom"
         }
         String addNewClassAttr = "class='${addNewCellClasses.join(' ')}'"
@@ -1998,6 +2490,10 @@ String renderScheduleTableMarkup() {
             statusCell = "<td ${spanClassAttr} rowspan='$scheduleCount' title='${switchTitle}' style='color:${switchColor};font-weight:bold;text-align:center'>" +
                           "<span style='display:block;font-size:24px'><iconify-icon icon='material-symbols:${switchIcon}'></iconify-icon></span>" +
                           "</td>"
+        } else if (deviceCapability == "Custom") {
+            statusCell = "<td ${spanClassAttr} rowspan='$scheduleCount' title='Custom command device' style='color:#7E57C2;font-weight:bold;text-align:center'>" +
+                          "<span style='display:block;font-size:24px'><iconify-icon icon='material-symbols:terminal'></iconify-icon></span>" +
+                          "</td>"
         } else {
             statusCell = "<td ${spanClassAttr} rowspan='$scheduleCount'></td>"
         }
@@ -2021,6 +2517,8 @@ String renderScheduleTableMarkup() {
         if (dev.capabilities.find { it.name == "GarageDoorControl" }) {
             supportedCapabilities.add("Door")
         }
+        // Every device has commands, so any device can be switched to the Custom type
+        supportedCapabilities.add("Custom")
 
         String capabilityCell
         if (supportedCapabilities.size() > 1) {
@@ -2068,7 +2566,7 @@ String renderScheduleTableMarkup() {
                 runsAtSecondary = effectiveInfo?.isSecondary ?: false
             }
             boolean isLastRowAfterThis = (!hasSecondaryRow && rowsRemaining == 1)
-            boolean addBottomBorder = (isLastRowAfterThis && zone != devices.size())
+            boolean addBottomBorder = (isLastRowAfterThis && zone != tableDevices.size())
             String tdAttr = buildCellAttr(hasSecondaryRow, false, addBottomBorder)
             String tdAttrRight = buildCellAttr(hasSecondaryRow, true, addBottomBorder)
 
@@ -2173,6 +2671,12 @@ String renderScheduleTableMarkup() {
 
                 desiredStateButton = doorSelect
                 desiredLevelButton = ""
+            } else if (state.devices["$dev.id"].capability == "Custom") {
+                // Custom devices run a chosen command (with parameters) instead of on/off
+                String commandText = formatCustomCommand(schedule, dev)
+                String commandLabel = commandText ? "<span style='font-family:monospace;font-size:13px;word-break:break-all'>${escapeHtmlText(commandText)}</span>" : "Select Command"
+                desiredStateButton = buttonLink("customCommand|$deviceAndScheduleId", "Custom", commandText ? "#7E57C2" : "#757575", "15px", commandLabel)
+                desiredLevelButton = ""
             } else if (state.devices["$dev.id"].capability == "Shade") {
                 // Shades use a direct 0-100 position instead of on/off state.
                 desiredStateButton = "<span style='color:#2196F3;font-weight:bold'>Position</span>"
@@ -2248,7 +2752,8 @@ String renderScheduleTableMarkup() {
             }
 
              String desiredStateTitle = state.devices["$dev.id"].capability == "Button" ? "Button Configuration" :
-                                        (state.devices["$dev.id"].capability == "Shade" ? "Shade position is controlled by the Position column" : "Click to change desired state")
+                                        (state.devices["$dev.id"].capability == "Shade" ? "Shade position is controlled by the Position column" :
+                                        (state.devices["$dev.id"].capability == "Custom" ? "Click to choose the command to run" : "Click to change desired state"))
              str += "<td ${tdAttr} title='Check Box to select Day'>$sunCheckBoxT</td>" +
                     "<td ${tdAttr} title='Check Box to select Day'>$monCheckBoxT</td>" +
                     "<td ${tdAttr} title='Check Box to select Day'>$tueCheckBoxT</td>" +
@@ -2260,7 +2765,7 @@ String renderScheduleTableMarkup() {
                     "<td ${tdAttr} title='${desiredStateTitle}'>$desiredStateButton</td>"
 
             boolean isShade = state.devices["$dev.id"].capability == "Shade"
-            boolean showDesiredLevel = isShade || !(state.devices["$dev.id"].capability == "Switch" || state.devices["$dev.id"].capability == "Button" || (schedule.desiredState && schedule.desiredState == "off"))
+            boolean showDesiredLevel = isShade || !(state.devices["$dev.id"].capability in ["Switch", "Button", "Custom"] || (schedule.desiredState && schedule.desiredState == "off"))
             if (showDesiredLevel) {
                 String levelTitle = isShade ? "Click to set shade position (0=closed, 100=open)" : "Click to set dimmer level"
                 str += "<td ${onlyRunWhenNotAlreadySetBool ? tdAttr : tdAttrRight} style='font-weight:bold' title='${levelTitle}'>$desiredLevelButton</td>"
@@ -2298,7 +2803,7 @@ String renderScheduleTableMarkup() {
             if (hasSecondaryRow) {
                 def secondary = ensureSecondaryTimeConfig(schedule)
                 boolean secondaryIsLast = (rowsRemaining == 1)
-                boolean secondaryBottomBorder = (secondaryIsLast && zone != devices.size())
+                boolean secondaryBottomBorder = (secondaryIsLast && zone != tableDevices.size())
                 String secondaryAttr = buildCellAttr(true, false, secondaryBottomBorder)
                 String secondaryRightAttr = buildCellAttr(true, true, secondaryBottomBorder)
 
@@ -2455,7 +2960,7 @@ void switchHandler(data) {
         return
     }
 
-    def device = devices?.find { it.id?.toString() == deviceId }
+    def device = findSelectedDevice(deviceId)
     if (!device) {
         logWarn "Skipping scheduled run because device $deviceId is no longer selected or available"
         return
@@ -2546,6 +3051,8 @@ void switchHandler(data) {
                             device.close()
                             logDebug "$device closed"
                         }
+                    } else if (deviceConfig.capability == "Custom") {
+                        runCustomCommand(device, schedule, "run")
                     } else if (deviceConfig.capability == "Shade") {
                         // WindowShade position: 0 = fully closed, 100 = fully open.
                         device.setPosition(schedule.desiredLevel)
@@ -2633,6 +3140,7 @@ void appButtonHandler(btn) {
     else if (btn.startsWith("setCapabilityButton|")) state.setCapabilityButton = btn.minus("setCapabilityButton|")
     else if (btn.startsWith("setCapabilityLock|")) state.setCapabilityLock = btn.minus("setCapabilityLock|")
     else if (btn.startsWith("setCapabilityDoor|")) state.setCapabilityDoor = btn.minus("setCapabilityDoor|")
+    else if (btn.startsWith("setCapabilityCustom|")) state.setCapabilityCustom = btn.minus("setCapabilityCustom|")
     else if (btn.startsWith("desiredState|")) state.desiredState = btn.minus("desiredState|")
     else if (btn.startsWith("useVariableTimeUnChecked|")) state.useVariableTimeUnChecked = btn.minus("useVariableTimeUnChecked|")
     else if (btn.startsWith("useVariableTimeChecked|")) state.useVariableTimeChecked = btn.minus("useVariableTimeChecked|")
@@ -2645,7 +3153,7 @@ void appButtonHandler(btn) {
 //**** Functions ****//
 
 def updateSunriseAndSet() {
-    devices.each { dev ->
+    getSelectedDevices().each { dev ->
         state.devices["$dev.id"].schedules.each { scheduleId, schedule ->
             if (schedule.sunTime) {
                 logDebug "Updating Sunrise/Sunset for Device: $dev; Schedule: $scheduleId, Offset: ${schedule.offset}"
@@ -2677,7 +3185,7 @@ def variableChangeHandler(evt) {
 }
 
 def updateVariableTimes() {
-    devices.each { dev ->
+    getSelectedDevices().each { dev ->
         state.devices["$dev.id"].schedules.each { scheduleId, schedule ->
             if (schedule.useVariableTime && schedule.variableTime) {
                 def varTime = getGlobalVar(schedule.variableTime)
@@ -2859,7 +3367,7 @@ private restoreState(shouldUpdate = false) {
     }
 
     // Process each device
-    devices.each { dev ->
+    getSelectedDevices().each { dev ->
         def deviceConfig = state.devices[dev.id]
 
         if (deviceConfig) {
@@ -2907,7 +3415,8 @@ private restoreState(shouldUpdate = false) {
 
             // If schedule was found, apply it
             if (mostRecentSchedule) {
-                String restoreTarget = deviceConfig.capability == "Shade" ? "position ${mostRecentSchedule.desiredLevel}%" : mostRecentSchedule.desiredState
+                String restoreTarget = deviceConfig.capability == "Shade" ? "position ${mostRecentSchedule.desiredLevel}%" :
+                                       (deviceConfig.capability == "Custom" ? formatCustomCommand(mostRecentSchedule, dev) : mostRecentSchedule.desiredState)
                 logDebug "Found most recent schedule for $dev: $restoreTarget at $mostRecentScheduleTime"
 
                 if (mostRecentSchedule.restore == null) {
@@ -2952,6 +3461,8 @@ private restoreState(shouldUpdate = false) {
                         dev.close()
                         logDebug "$dev restored: closed"
                     }
+                } else if (deviceConfig.capability == "Custom") {
+                    runCustomCommand(dev, mostRecentSchedule, "restore")
                 } else if (deviceConfig.capability == "Shade") {
                     Integer currentPosition = toIntOrNull(dev?.currentValue("position"))
                     Integer desiredPosition = toIntOrNull(mostRecentSchedule.desiredLevel)
@@ -3030,7 +3541,7 @@ private restoreState(shouldUpdate = false) {
 }
 
 private void turnOffDevicesForModeRestriction() {
-    devices?.each { dev ->
+    getSelectedDevices().each { dev ->
         def deviceConfig = state.devices[dev.id]
 
         if (!deviceConfig) {
@@ -3040,6 +3551,12 @@ private void turnOffDevicesForModeRestriction() {
         // Skip buttons - they don't have an "off" state
         if (deviceConfig.capability == "Button") {
             logDebug "Skipping turn off for $dev - device is configured as a button"
+            return
+        }
+
+        // Skip custom command devices - there is no generic "off" for an arbitrary command
+        if (deviceConfig.capability == "Custom") {
+            logDebug "Skipping turn off for $dev - device is configured for custom commands"
             return
         }
 
@@ -3264,7 +3781,7 @@ String buttonLink(String btnName, String linkText, color = "#2196F3", font = "15
     // while the table can show a friendlier 12-hour label).
     String shown = displayText ?: linkText
 
-    if (["editStartTime", "newOffset", "desiredLevel", "selectVariableStartTime", "copySchedule"].contains(action)) {
+    if (["editStartTime", "newOffset", "desiredLevel", "selectVariableStartTime", "copySchedule", "customCommand"].contains(action)) {
         String extraParam = extra ? ", \"${extra}\"" : ""
         return """<span role="button" id="${btnName}" onclick='event.preventDefault(); event.stopPropagation(); ${action}Popup("${deviceId}","${scheduleId}", "${linkText}"${extraParam}); return false;' style='color:$color;cursor:pointer;font-size:$font;font-weight:500;padding:2px 4px;border-radius:4px;transition:all 0.3s ease;display:inline-block'>${shown}</span>"""
     }
@@ -3311,6 +3828,8 @@ static LinkedHashMap<String, Object> generateDefaultSchedule() {
             buttonAction   : null,
             lockAction     : "lock",      // For lock devices: "lock" or "unlock"
             doorAction     : "close",     // For garage door/gate devices: "open" or "close"
+            customCommand  : null,        // For custom command devices: name of the device command to run
+            customArgs     : [],          // For custom command devices: parameter values as entered (converted when run)
             restore        : true,
             earlierLater   : "select",
             skipComparison : "select",
@@ -3578,8 +4097,9 @@ void initialize() {
     logDebug state.devices
 
     // Set device cron schedules
-    if (devices != null) {
-        devices.sort { it.displayName.toLowerCase() }.each { dev ->
+    List scheduledDevices = getSelectedDevices()
+    if (scheduledDevices) {
+        scheduledDevices.sort { it.displayName.toLowerCase() }.each { dev ->
             deviceConfig = state.devices["$dev.id"]
             if (deviceConfig != null) { // Can happen when adding a new device that doesn't yet have a default config
                 zone = deviceConfig.zone
@@ -3682,8 +4202,9 @@ private Set<String> getScheduledTimesForConflictCheck() {
 // Required handler for when a hub variable is renamed
 def renameVariable(oldName, newName) {
     logDebug "renameVariable called - old: $oldName, new: $newName"
-    if (devices != null) {
-        devices.each { dev ->
+    List renamedDevices = getSelectedDevices()
+    if (renamedDevices) {
+        renamedDevices.each { dev ->
                 deviceConfig = state.devices["$dev.id"]
                 if (deviceConfig != null) { // Can happen when adding a new device that doesn't yet have a default config
                     zone = deviceConfig.zone

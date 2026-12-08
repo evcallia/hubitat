@@ -13,6 +13,7 @@ See below for features and advanced options.
 - Set the desired state, level, shade position, or action at each scheduled time
 - Copy a schedule to other configured devices of the same selected type
 - Link copied schedules so future edits remain synchronized across devices
+- Run any device command (with parameters) on a schedule using the **Custom** type, e.g. a vacuum scene or an alarm's `setMode`
 
 ## Advanced Options
 1. [Optional] Configure modes for which the schedule should apply
@@ -66,8 +67,28 @@ Use the copy icon in the **Copy / Link** column to choose one or more compatible
 - Enable **Keep these in sync** to create a linked group. Editing the time, days, pause/restore settings, desired value, or action on any member updates the other members.
 - A target already in the same linked group is skipped instead of receiving a duplicate schedule.
 - Button schedules are only copied when the target supports the selected action and button number.
+- Custom command schedules are only copied when the target supports the same command and parameter values.
 
 Linked schedules display a matching letter badge, such as **A** or **B**, beside the unlink icon. Select the badge to see every device and effective run time in that group. Select the unlink icon to detach that schedule while leaving its configuration in place. If only one member remains, it is automatically changed back to an independent schedule.
+
+### Custom Commands
+
+Any device can run one of its own commands on a schedule, similar to Rule Machine's "Run Custom Action". Typical uses are starting a robot vacuum or a vacuum scene, or setting an alarm system to Home/Away.
+
+1. Select the device under **Select Devices for Custom Commands**. This list accepts any device. Devices selected here start with the **Custom** type. Devices in the regular device list can also be switched to **Custom** by clicking their type.
+2. Click **Select Command** in the **Desired State/Action** column.
+3. Pick a command. Its parameters appear below it:
+   - Enum parameters are shown as a dropdown of the driver's allowed values (for example `Disarmed`, `Home`, `Away`).
+   - Number parameters accept numbers and respect any range the driver declares.
+   - Text parameters are sent exactly as typed, including spaces.
+   - Parameters marked `*` are required. Optional parameters may be left blank.
+4. Submit. The table shows the command that will run, for example `setMode("Home")` or `vacuumScene("10052069 ")`.
+
+The command and parameters are checked when saved, copied, and run. If the device no longer supports the command or a value is no longer valid, the run is skipped and an error is logged.
+
+Restoring after a hub reboot or mode change is **off by default** for custom command schedules, since re-running commands such as "start cleaning" is rarely wanted. Enable it per schedule in the **Restore** column when it makes sense, such as for an alarm mode. Custom command devices are not changed when "Turn off all devices in unselected modes" runs.
+
+Custom command schedules are only copied to devices that support the same command and parameters.
 
 Changing a device's selected type unlinks that device's linked schedules because schedule fields are not necessarily compatible across types. Schedule Manager displays a confirmation before making this change. Other members remain linked when at least two are left.
 
