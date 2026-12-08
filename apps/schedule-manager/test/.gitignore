@@ -1,0 +1,6 @@
+# Local hub settings (hub address, app id, OAuth token)
+config.json
+# Generated test build of the child app
+build/
+node_modules/
+package-lock.json

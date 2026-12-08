@@ -1813,7 +1813,7 @@ String loadScript() {
                             const select = popupEl.querySelector('#customCommandSelect');
                             const errorEl = popupEl.querySelector('#customCommandError');
                             if (!select.value) {
-                                errorEl.innerText = 'Select a command.';
+                                errorEl.textContent = 'Select a command.';
                                 errorEl.style.display = 'block';
                                 return;
                             }
@@ -1830,7 +1830,7 @@ String loadScript() {
                                     hidePopup();
                                     refreshScheduleTable();
                                 } else {
-                                    errorEl.innerText = (response && response.error) ? response.error : 'Unable to save command.';
+                                    errorEl.textContent = (response && response.error) ? response.error : 'Unable to save command.';
                                     errorEl.style.display = 'block';
                                 }
                             };

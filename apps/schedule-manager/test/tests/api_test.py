@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""End-to-end API tests for Schedule Manager, run against a test-harness build on a hub.
+
+Every suite resets its fixtures first, so the run is repeatable. Device effects are
+read back from the "SM Test Actuator" driver's attributes via /testDevice.
+
+Usage:
+  python3 api_test.py [--config ../config.json] [--only meta,exec] [--cron]
+"""
+import argparse
+import datetime
+import json
+import os
+import sys
+import time
+import urllib.request
+from zoneinfo import ZoneInfo
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class Hub:
+    def __init__(self, cfg):
+        self.base = f"{cfg['hub'].rstrip('/')}/apps/api/{cfg['appId']}/"
+        self.token = cfg["token"]
+
+    def call(self, path, body=None, params=""):
+        url = f"{self.base}{path}?access_token={self.token}{params}"
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(url, data=data, method="POST" if body is not None else "GET",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read().decode()
+        if not raw:
+            return None
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            return raw
+
+    # Harness helpers
+    def state(self):
+        return self.call("testState")
+
+    def reset(self, types):
+        return self.call("testReset", {"devices": types})
+
+    def button(self, name):
+        return self.call("testButton", {"name": name})
+
+    def run(self, dev, sid):
+        return self.call("testRun", {"deviceId": dev, "scheduleId": sid})
+
+    def device(self, dev):
+        return self.call("testDevice", params=f"&deviceId={dev}")
+
+    def calls(self, dev):
+        return int(self.device(dev).get("callCount") or 0)
+
+    def wait_calls(self, dev, count, timeout=10):
+        """Device commands run asynchronously; the test driver bumps callCount last."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.calls(dev) >= count:
+                return True
+            time.sleep(0.25)
+        return False
+
+    def wait_attr(self, dev, attr, value, timeout=10):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.device(dev).get(attr) == value:
+                return True
+            time.sleep(0.25)
+        return False
+
+    def sched(self, dev, index=0):
+        return list(self.state()[dev]["schedules"])[index]
+
+    # App endpoints
+    def save(self, dev, sid, command, args):
+        return self.call("updateCustomCommand", {"deviceId": dev, "scheduleId": sid, "command": command, "args": args})
+
+    def commands(self, dev, sid):
+        return self.call("getCustomCommands", params=f"&deviceId={dev}&scheduleId={sid}")
+
+    def set_time(self, dev, sid, hhmm):
+        return self.call("updateTime", {"deviceId": dev, "scheduleId": sid, "startTime": hhmm})
+
+
+class Results:
+    def __init__(self):
+        self.items = []
+
+    def check(self, name, cond, detail=""):
+        self.items.append((name, bool(cond)))
+        print(("  PASS " if cond else "  FAIL ") + name + ("" if cond else f"\n         -> {detail}"))
+
+    def failed(self):
+        return [n for n, ok in self.items if not ok]
+
+
+def suite_meta(hub, r, d):
+    hub.reset(d["custom_fixture"])
+    a = d["A"]
+    res = hub.commands(a, hub.sched(a))
+    r.check("getCustomCommands success", res and res.get("success"), res)
+    cmds = {c["name"]: c for c in res["commands"]}
+    names = [c["name"] for c in res["commands"]]
+    r.check("commands sorted alphabetically", names == sorted(names, key=str.lower), names)
+    expected = ["vacuumScene", "setMode", "setVolume", "setBrightness", "setDecimal", "setFanLevel",
+                "setPayload", "multi", "startClean", "on", "off"]
+    r.check("all driver commands listed", all(n in cmds for n in expected), names)
+    sm = cmds["setMode"]["params"][0]
+    r.check("'*' stripped from label and marks required", sm["name"] == "Set Mode" and sm["required"] is True, sm)
+    r.check("ENUM list constraints become options", [o["value"] for o in sm["options"]] == ["Disarmed", "Home", "Away"], sm)
+    sv = cmds["setVolume"]["params"][0]
+    r.check("NUMBER junk constraints ['NUMBER'] ignored", sv["type"] == "NUMBER" and sv["options"] == [], sv)
+    sb = cmds["setBrightness"]["params"][0]
+    r.check("range '0..100' parsed to min/max", sb["min"] == 0 and sb["max"] == 100, sb)
+    fl = cmds["setFanLevel"]["params"][0]
+    r.check("ENUM map constraints become value/label options",
+            sorted(fl["options"], key=lambda o: o["value"]) ==
+            [{"value": "high", "label": "High speed"}, {"value": "low", "label": "Low speed"}], fl)
+    mp = cmds["multi"]["params"]
+    r.check("multi-param command keeps order and required flags",
+            [p["required"] for p in mp] == [True, False, False] and [p["type"] for p in mp] == ["STRING", "NUMBER", "ENUM"], mp)
+    r.check("no-arg command has no params", cmds["startClean"]["params"] == [], cmds["startClean"])
+    r.check("no command selected initially", res["current"]["command"] is None, res["current"])
+    bad = hub.commands("999999", "x")
+    r.check("unknown device returns error body", isinstance(bad, dict) and bad.get("success") is False, bad)
+
+
+def suite_validate(hub, r, d):
+    hub.reset(d["custom_fixture"])
+    a = d["A"]
+    sid = hub.sched(a)
+    cases = [
+        ("unknown command", "doesNotExist", [], "does not support"),
+        ("empty command", "", [], "no command"),
+        ("missing required STRING", "vacuumScene", [], "required"),
+        ("required STRING given as empty", "vacuumScene", [""], "required"),
+        ("ENUM value not in options", "setMode", ["Vacation"], "not a valid choice"),
+        ("ENUM map label instead of value", "setFanLevel", ["Low speed"], "not a valid choice"),
+        ("non-numeric NUMBER", "setVolume", ["loud"], "must be a number"),
+        ("NUMBER above range", "setBrightness", ["150"], "at most 100"),
+        ("NUMBER below range", "setBrightness", ["-1"], "at least 0"),
+        ("too many args", "startClean", ["x"], "accepts 0 parameters"),
+        ("invalid JSON", "setPayload", ["{not json"], "valid JSON"),
+    ]
+    for name, cmd, args, expect in cases:
+        res = hub.save(a, sid, cmd, args)
+        r.check(f"rejects {name}", isinstance(res, dict) and res.get("success") is False and expect in (res.get("error") or ""), res)
+    sc = hub.state()[a]["schedules"][sid]
+    r.check("rejected saves leave the schedule unchanged", sc["customCommand"] is None and sc["customArgs"] == [], sc)
+
+
+def suite_save(hub, r, d):
+    hub.reset(d["custom_fixture"])
+    a, b, c, dd, sw = d["A"], d["B"], d["C"], d["D"], d["SW"]
+    sa, sb, sc = hub.sched(a), hub.sched(b), hub.sched(c)
+    res = hub.save(a, sa, "vacuumScene", ["10052069 "])
+    r.check("STRING saved, display quoted", res.get("success") and res.get("display") == 'vacuumScene("10052069 ")', res)
+    r.check("STRING trailing space preserved", hub.state()[a]["schedules"][sa]["customArgs"] == ["10052069 "])
+    res = hub.save(b, sb, "setMode", ["Home"])
+    r.check("ENUM saved", res.get("success") and res.get("display") == 'setMode("Home")', res)
+    res = hub.save(c, sc, "setBrightness", ["75"])
+    r.check("NUMBER display unquoted", res.get("success") and res.get("display") == "setBrightness(75)", res)
+    r.check("getCustomCommands returns saved command",
+            hub.commands(b, sb)["current"] == {"command": "setMode", "args": ["Home"]})
+    # Type toggle through the real button path
+    sd = hub.sched(dd)
+    hub.button(f"setCapabilityCustom|{dd}")
+    st = hub.state()[dd]
+    r.check("type toggle to Custom", st["capability"] == "Custom", st["capability"])
+    r.check("toggling to Custom turns restore off", st["schedules"][sd]["restore"] is False, st["schedules"][sd])
+    res = hub.save(dd, sd, "multi", ["x", "5", "b"])
+    r.check("multi-param saved", res.get("success") and res.get("display") == 'multi("x", 5, "b")', res)
+    html = hub.call("getScheduleTable")
+    r.check("table shows escaped command text", "vacuumScene(&quot;10052069 &quot;)" in html)
+    r.check("table offers Custom type for any device", f"setCapabilityCustom|{sw}" in html)
+    r.check("table wires the command popup", "customCommandPopup(" in html)
+    r.check("Custom rows have no level button", f"desiredLevel|{a}|" not in html)
+    r.check("device in both pickers rendered once", html.count(f"/device/edit/{dd}'") == 1)
+    r.check("new run on a Custom device defaults restore off",
+            (hub.button(f"addNew|{a}") or True) and all(s["restore"] is False for s in hub.state()[a]["schedules"].values()))
+
+
+def expect_device(hub, r, dev, command, args, types, label):
+    st = hub.device(dev)
+    ok = st.get("lastCommand") == command and st.get("lastArgs") == args and st.get("lastArgTypes") == types
+    r.check(label, ok, {k: st.get(k) for k in ("lastCommand", "lastArgs", "lastArgTypes")})
+
+
+def suite_exec(hub, r, d):
+    hub.reset({**d["custom_fixture"], d["D"]: "Custom", d["SW"]: "Custom"})
+    rounds = [
+        {d["A"]: ("vacuumScene", ["10052069 "], "[10052069 ]", "String"),
+         d["B"]: ("setMode", ["Home"], "[Home]", "String"),
+         d["C"]: ("setBrightness", ["75"], "[75]", "Integer"),
+         d["D"]: ("multi", ["x", "5", "b"], "[x],[5],[b]", "String,Integer,String")},
+        {d["A"]: ("setDecimal", ["2.5"], "[2.5]", "BigDecimal"),
+         d["B"]: ("setVolume", ["50.0"], "[50]", "Integer"),
+         d["C"]: ("setPayload", ['{"a":1,"b":"x"}'], "[{a=1, b=x}]", "Map"),
+         d["D"]: ("multi", ["y"], "[y],<null>,<null>", "String,null,null")},
+        {d["A"]: ("startClean", [], "<none>", "<none>"),
+         d["B"]: ("setFanLevel", ["high"], "[high]", "String"),
+         d["C"]: ("setDecimal", [""], "<null>", "null"),
+         d["D"]: ("setVolume", ["3000000000"], "[3000000000]", "Long")},  # beyond Integer range
+        {d["D"]: ("setBrightness", ["101"], None, None)},  # outside declared range: rejected, never runs
+    ]
+    for i, rnd in enumerate(rounds, 1):
+        for dev, (cmd, args, exp_args, exp_types) in rnd.items():
+            sid = hub.sched(dev)
+            res = hub.save(dev, sid, cmd, args)
+            if exp_args is None:
+                r.check(f"round {i}: {cmd}{args} rejected before running", res.get("success") is False, res)
+                continue
+            before = hub.calls(dev)
+            hub.run(dev, sid)
+            hub.wait_calls(dev, before + 1)
+            expect_device(hub, r, dev, cmd, exp_args, exp_types, f"round {i}: {cmd}{args} -> {exp_args} ({exp_types})")
+    # A stock virtual switch driven as a Custom device
+    sw = d["SW"]
+    sid = hub.sched(sw)
+    hub.save(sw, sid, "on", [])
+    hub.run(sw, sid)
+    r.check("virtual switch as Custom: on()", hub.wait_attr(sw, "switch", "on"))
+    hub.save(sw, sid, "off", [])
+    hub.run(sw, sid)
+    r.check("virtual switch as Custom: off()", hub.wait_attr(sw, "switch", "off"))
+
+
+def suite_copy(hub, r, d):
+    a, b, c, sw = d["A"], d["B"], d["C"], d["SW"]
+    hub.reset({**d["custom_fixture"], sw: "Custom"})
+    sb = hub.sched(b)
+    hub.save(b, sb, "setFanLevel", ["high"])
+    targets = hub.call("getCopyTargetDevices", params=f"&deviceId={b}")
+    r.check("copy targets are the other Custom devices", set(targets) == {a, c, sw}, targets)
+    res = hub.call("copyScheduleToDevices", {"deviceId": b, "scheduleId": sb, "targetDeviceIds": [c, sw], "link": True})
+    skipped = {x["deviceId"]: x["reason"] for x in res.get("skipped", [])}
+    r.check("copy to same driver succeeds", res.get("copied") == 1, res)
+    r.check("device without the command is skipped with reason", "does not support the 'setFanLevel' command" in skipped.get(sw, ""), skipped)
+    linked = [s for s in hub.state()[c]["schedules"].values() if s.get("linkGroup")]
+    r.check("linked copy carries command and args", len(linked) == 1 and linked[0]["customCommand"] == "setFanLevel" and linked[0]["customArgs"] == ["high"], linked)
+    hub.save(b, sb, "setFanLevel", ["low"])
+    linked = [s for s in hub.state()[c]["schedules"].values() if s.get("linkGroup")]
+    r.check("editing source mirrors to linked copy", linked and linked[0]["customArgs"] == ["low"], linked)
+    res = hub.call("copyScheduleToDevices", {"deviceId": b, "scheduleId": sb, "targetDeviceIds": [c], "link": True})
+    r.check("re-linking same target refused as duplicate", res.get("copied") == 0 and "already has this linked schedule" in json.dumps(res), res)
+    res = hub.call("copyScheduleToDevices", {"deviceId": "999", "scheduleId": "x", "targetDeviceIds": [c], "link": False})
+    r.check("unknown source returns error body", isinstance(res, dict) and res.get("success") is False, res)
+
+
+def suite_restore(hub, r, d):
+    a, b = d["A"], d["B"]
+    hub.reset(d["custom_fixture"])
+    sa, sb = hub.sched(a), hub.sched(b)
+    hub.save(a, sa, "startClean", [])
+    hub.save(b, sb, "setMode", ["Away"])
+    hub.set_time(a, sa, "00:01")
+    hub.set_time(b, sb, "00:01")
+    hub.button("updateButton")
+    hub.button(f"restoreToggle|{a}|{sa}")  # A: restore on; B keeps the Custom default (off)
+    before_a, before_b = hub.calls(a), hub.calls(b)
+    hub.button("restoreStateButton")
+    r.check("restore runs command when restore is on", hub.wait_calls(a, before_a + 1) and hub.device(a).get("lastCommand") == "startClean")
+    time.sleep(2)  # give a wrongly-restored command time to land before asserting it did not
+    r.check("restore skips Custom schedule with default restore off", hub.calls(b) == before_b)
+
+
+def suite_regression(hub, r, d):
+    sw = d["SW"]
+    hub.reset({**d["custom_fixture"], sw: "Switch"})
+    sid = hub.sched(sw)
+    hub.run(sw, sid)
+    r.check("Switch type: desiredState on", hub.wait_attr(sw, "switch", "on"))
+    hub.button(f"desiredState|{sw}|{sid}")
+    hub.run(sw, sid)
+    r.check("Switch type: desiredState off", hub.wait_attr(sw, "switch", "off"))
+
+
+def suite_cron(hub, r, d, tz):
+    dd = d["D"]
+    hub.reset({**d["custom_fixture"], dd: "Custom"})
+    sid = hub.sched(dd)
+    hub.save(dd, sid, "setBrightness", ["42"])
+    before = hub.calls(dd)
+    run_at = datetime.datetime.now(ZoneInfo(tz)) + datetime.timedelta(minutes=2)
+    hub.set_time(dd, sid, run_at.strftime("%H:%M"))
+    hub.button("updateButton")
+    print(f"  ... waiting for real schedule at {run_at.strftime('%H:%M')} {tz}")
+    deadline = time.time() + 200
+    while time.time() < deadline and hub.calls(dd) == before:
+        time.sleep(5)
+    hub.wait_calls(dd, before + 1)
+    expect_device(hub, r, dd, "setBrightness", "[42]", "Integer", "hub scheduler fires custom command")
+
+
+SUITES = ["meta", "validate", "save", "exec", "copy", "restore", "regression"]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default=os.path.join(HERE, "..", "config.json"))
+    parser.add_argument("--only", help="comma-separated suites: " + ",".join(SUITES + ["cron"]))
+    parser.add_argument("--cron", action="store_true", help="also wait for a real scheduled run (~2-3 min)")
+    args = parser.parse_args()
+    cfg = json.load(open(args.config))
+    hub = Hub(cfg)
+    a, b, c, dd = cfg["actuators"]
+    d = {"A": a, "B": b, "C": c, "D": dd, "SW": cfg["switch"]}
+    d["custom_fixture"] = {a: "Custom", b: "Custom", c: "Custom", dd: "Switch", cfg["switch"]: "Switch"}
+
+    selected = args.only.split(",") if args.only else SUITES + (["cron"] if args.cron else [])
+    r = Results()
+    for name in selected:
+        print(f"[{name}]")
+        if name == "cron":
+            suite_cron(hub, r, d, cfg.get("timeZone", "America/Los_Angeles"))
+        else:
+            globals()[f"suite_{name}"](hub, r, d)
+    failed = r.failed()
+    print(f"\n{len(r.items) - len(failed)}/{len(r.items)} passed")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

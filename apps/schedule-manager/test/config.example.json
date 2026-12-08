@@ -1,0 +1,8 @@
+{
+  "hub": "http://<hub-ip>",
+  "appId": 0,
+  "token": "<SMTEST_TOKEN from the test instance's logs>",
+  "timeZone": "America/Los_Angeles",
+  "actuators": ["<SM Test Actuator A id>", "<B id>", "<C id>", "<D id>"],
+  "switch": "<Virtual Switch id>"
+}

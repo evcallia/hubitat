@@ -1,0 +1,11 @@
+{
+  "name": "schedule-manager-tests",
+  "private": true,
+  "description": "UI tests for the Schedule Manager test harness",
+  "scripts": {
+    "test:ui": "node tests/ui_popup_test.js"
+  },
+  "devDependencies": {
+    "jsdom": "^25.0.0"
+  }
+}
