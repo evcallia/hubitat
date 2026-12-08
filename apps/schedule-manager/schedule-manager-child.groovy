@@ -88,7 +88,7 @@
  *                     - Show linked-group membership
  *                     - Fix null pointer 'only run when switch is set' is set with no switch selected
  *  3.8.0 - 2026-12-08 - Add "Custom" device type to run any device command on a schedule (like Rule Machine's custom command action)
- *                       - New optional "Select Devices for Custom Commands" input accepts any device
+ *                       - Device selection now accepts any device; devices without a supported type start as "Custom"
  *                       - Choose the command and its parameters per schedule; enum parameters show their allowed values
  *                       - Commands and parameters are validated when saved, copied, and run
  *                       - Restore after reboot/mode change defaults to off for custom command schedules
@@ -133,57 +133,23 @@ def mainPage() {
 
     if (state.devices == null) state.devices = [:]
 
-    if (logEnableBool) { logDebug "Main Page Refresh. Devices: ${devices}; Custom Command Devices: ${customDevices}" }
+    if (logEnableBool) { logDebug "Main Page Refresh. Devices: ${devices}" }
 
     dynamicPage(name: "mainPage", title: "", install: true, uninstall: true) {
         displayTitle()
 
         section(getFormat("header", "Initial Set-Up"), hideable: true, hidden: hide) {
             input name: "appName", type: "string", title: "<b>Name this App</b>", required: true, submitOnChange: true, width: 3
-            input "devices", "capability.windowShade, capability.switch, capability.SwitchLevel, capability.doubleTapableButton, capability.holdableButton, capability.pushableButton, capability.releasableButton, capability.lock, capability.garageDoorControl", title: "<b>Select Devices</b>", required: !customDevices, multiple: true, submitOnChange: true, width: 6
-            input "customDevices", "capability.*", title: "<b>Select Devices for Custom Commands</b> (optional)<br><small>Any device can be scheduled to run one of its commands, such as a vacuum's start/scene or an alarm's setMode.</small>", required: false, multiple: true, submitOnChange: true, width: 6
+            input "devices", "capability.*", title: "<b>Select Devices</b><br><small>Any device can be selected. Switches, dimmers, shades, buttons, locks, and garage doors get their usual controls; other devices (such as a vacuum or alarm system) can run any of their commands.</small>", required: true, multiple: true, submitOnChange: true, width: 6
 
             getSelectedDevices().each { dev ->
                 if (!state.devices["$dev.id"]) {
-                    // Devices that were only selected for custom commands start as "Custom"
-                    boolean customOnly = !devices?.find { it.id?.toString() == dev.id?.toString() }
-                    if (customOnly) {
-                        def customSchedule = generateDefaultSchedule()
-                        customSchedule.restore = false
-                        state.devices["$dev.id"] = [
-                            zone: 0,
-                            capability: "Custom",
-                            schedules: [
-                                (UUID.randomUUID().toString()): customSchedule
-                            ],
-                        ]
-                        return
-                    }
-
-                    def isButton = dev.capabilities.find { it.name in ["PushableButton", "HoldableButton", "DoubleTapableButton", "ReleasableButton"] } != null
-                    def isLock = dev.capabilities.find { it.name == "Lock" } != null
-                    def isDoor = dev.capabilities.find { it.name == "GarageDoorControl" } != null
-                    def isShade = dev.capabilities.find { it.name == "WindowShade" } != null
-
-                    // Determine initial capability: Shade > Dimmer > Button > Lock > Door > Switch
-                    def initialCapability = "Switch"
-                    if (isShade) {
-                        initialCapability = "Shade"
-                    } else if (dev.capabilities.find { it.name == "SwitchLevel" }) {
-                        initialCapability = "Dimmer"
-                    } else if (isButton) {
-                        initialCapability = "Button"
-                    } else if (isLock) {
-                        initialCapability = "Lock"
-                    } else if (isDoor) {
-                        initialCapability = "Door"
-                    }
-
+                    String initialCapability = getInitialCapability(dev)
                     state.devices["$dev.id"] = [
                         zone: 0,
                         capability: initialCapability,
                         schedules: [
-                            (UUID.randomUUID().toString()): generateDefaultSchedule()
+                            (UUID.randomUUID().toString()): newScheduleFor(initialCapability)
                         ],
                     ]
                 }
@@ -268,7 +234,7 @@ def mainPage() {
             paragraph """
                 <ul>
                     <li>Use for any switch, outlet, dimmer, shade, button, lock, or garage door/gate. WindowShade devices are supported directly. Add as many as you want to the table.</li>
-                    <li>Optional: Run any device command (such as a vacuum scene or an alarm's setMode) by selecting the device under 'Select Devices for Custom Commands', or by clicking a device's Type and choosing 'Custom'. Click 'Select Command' to pick the command and its parameters. Restore after reboot/mode change is off by default for these schedules.</li>
+                    <li>Any device can run one of its own commands (such as a vacuum scene or an alarm's setMode) using the 'Custom' type. Devices without a supported type start as Custom; others can be switched by clicking their Type. Click 'Select Command' to pick the command and its parameters. Restore after reboot/mode change is off by default for these schedules.</li>
                     <li>In order to use this app, you must enable OAuth. This can be done by opening the Hubitat sidenav and clicking 'Apps Code'. Find 'Schedule Manager (Child App)' and click it. This opens code editor. On the top right, click the three stacked dots to open the menu and select 'OAuth' > 'Enable OAuth in App'.</li>
                     <li>If you ever update your OAuth token, you must click 'Refresh OAuth Token' in the 'Advanced Options' of this instance in order for the app to get the new token.</li>
                     <li>Enter Start time in 24 hour format.</li>
@@ -695,14 +661,33 @@ private String getButtonScheduleValidationError(Map schedule, targetDevice) {
 
 //**** Custom Command Helpers ****//
 
-// All devices this instance schedules: the standard device input plus devices that
-// were selected only for custom commands. A device picked in both appears once.
+// All devices this instance schedules (a copy, so callers may sort it freely)
 private List getSelectedDevices() {
-    List selected = []
-    Set<String> seen = [] as Set
-    (devices ?: []).each { dev -> if (seen.add(dev.id.toString())) selected << dev }
-    (customDevices ?: []).each { dev -> if (seen.add(dev.id.toString())) selected << dev }
-    return selected
+    return devices ? new ArrayList(devices) : []
+}
+
+// The type a newly selected device starts with, by priority:
+// Shade > Dimmer > Button > Lock > Door > Switch, else Custom (any device can run its commands).
+private String getInitialCapability(dev) {
+    List<String> caps = dev?.capabilities?.collect { it.name } ?: []
+    if ("WindowShade" in caps) return "Shade"
+    if ("SwitchLevel" in caps) return "Dimmer"
+    if (caps.any { it in ["PushableButton", "HoldableButton", "DoubleTapableButton", "ReleasableButton"] }) return "Button"
+    if ("Lock" in caps) return "Lock"
+    if ("GarageDoorControl" in caps) return "Door"
+    if ("Switch" in caps) return "Switch"
+    return "Custom"
+}
+
+// A default schedule for a device of the given type. Custom command schedules don't
+// restore after reboot/mode change by default: re-running an arbitrary command
+// (e.g. starting a vacuum) is rarely wanted.
+private Map newScheduleFor(String capability) {
+    def schedule = generateDefaultSchedule()
+    if (capability == "Custom") {
+        schedule.restore = false
+    }
+    return schedule
 }
 
 private findSelectedDevice(deviceId) {
@@ -2114,12 +2099,7 @@ String displayTable() {
     // Add/Remove Run Times
     if (state.addRunTime) {
         def deviceId = state.addRunTime
-        def newSchedule = generateDefaultSchedule()
-        if (state.devices[deviceId].capability == "Custom") {
-            // Re-running an arbitrary command (e.g. starting a vacuum) after a reboot is rarely wanted
-            newSchedule.restore = false
-        }
-        state.devices[deviceId].schedules[UUID.randomUUID().toString()] = newSchedule
+        state.devices[deviceId].schedules[UUID.randomUUID().toString()] = newScheduleFor(state.devices[deviceId].capability)
         state.remove("addRunTime")
     }
 
@@ -2129,11 +2109,7 @@ String displayTable() {
         clearOrphanedLinkGroups()
 
         if (state.devices[deviceId].schedules.size() == 0) {
-            def newSchedule = generateDefaultSchedule()
-            if (state.devices[deviceId].capability == "Custom") {
-                newSchedule.restore = false
-            }
-            state.devices[deviceId].schedules[UUID.randomUUID().toString()] = newSchedule
+            state.devices[deviceId].schedules[UUID.randomUUID().toString()] = newScheduleFor(state.devices[deviceId].capability)
         }
         state.remove("removeRunTime")
     }

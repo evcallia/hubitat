@@ -2,11 +2,12 @@
  * Test driver for the Schedule Manager test harness (see ../README.md).
  * Declares commands covering every parameter shape Schedule Manager must handle.
  * Records every command call (name, args, arg types) as attributes.
+ * Deliberately has no Switch/Lock/etc. capability, so Schedule Manager treats it as a
+ * device with no supported type (it starts as "Custom").
  */
 metadata {
     definition(name: "SM Test Actuator", namespace: "evcallia.smtest", author: "Evan Callia") {
         capability "Actuator"
-        capability "Switch"
 
         attribute "lastCommand", "string"
         attribute "lastArgs", "string"
@@ -25,7 +26,7 @@ metadata {
     }
 }
 
-def installed() { sendEvent(name: "callCount", value: 0); sendEvent(name: "switch", value: "off") }
+def installed() { sendEvent(name: "callCount", value: 0) }
 def updated() {}
 
 private String typeOf(v) {
@@ -50,8 +51,6 @@ private void record(String name, List args) {
     log.info "SMTEST ${device.displayName} ${name}(${argText}) types=${types}"
 }
 
-def on() { record("on", []); sendEvent(name: "switch", value: "on") }
-def off() { record("off", []); sendEvent(name: "switch", value: "off") }
 def startClean() { record("startClean", []) }
 def vacuumScene(id) { record("vacuumScene", [id]) }
 def setMode(m) { record("setMode", [m]) }

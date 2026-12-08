@@ -43,7 +43,7 @@ instance in order for the app to get the new token.
 ### Example
 Here we'll walk through the setup of an app:
 1. Assign a name
-2. Select any number of devices to control.
+2. Select any number of devices to control (any device; see [Custom Commands](#custom-commands)).
     - They will automatically appear in a table below
     - You must have at least one schedule for a device (you cannot remove all of them)
 3. Set up the table of schedules how you'd like it
@@ -75,7 +75,7 @@ Linked schedules display a matching letter badge, such as **A** or **B**, beside
 
 Any device can run one of its own commands on a schedule, similar to Rule Machine's "Run Custom Action". Typical uses are starting a robot vacuum or a vacuum scene, or setting an alarm system to Home/Away.
 
-1. Select the device under **Select Devices for Custom Commands**. This list accepts any device. Devices selected here start with the **Custom** type. Devices in the regular device list can also be switched to **Custom** by clicking their type.
+1. Select the device under **Select Devices**, which accepts any device. Devices without a supported type (switch, dimmer, shade, button, lock, or garage door) start with the **Custom** type. Any other device can be switched to **Custom** by clicking its type.
 2. Click **Select Command** in the **Desired State/Action** column.
 3. Pick a command. Its parameters appear below it:
    - Enum parameters are shown as a dropdown of the driver's allowed values (for example `Disarmed`, `Home`, `Away`).

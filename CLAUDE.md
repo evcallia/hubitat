@@ -6,13 +6,31 @@ Groovy apps for Hubitat Elevation, distributed through Hubitat Package Manager (
 - `apps/automatic-timer/`
 - `hpm-repository.json`: HPM repository index; each app has its own `hpm-packageManifest.json`
 
-## Releasing a Schedule Manager change
+## Releasing an update (Hubitat Package Manager)
 
-Update all of these together:
-- Changelog block at the top of `schedule-manager-child.groovy` and `state.version` in `titleVersion()`
-- `apps/schedule-manager/hpm-packageManifest.json`: `version`, `dateReleased`, `releaseNotes`
-- `apps/schedule-manager/README.md` (and the root `README.md` summary if the feature list changes)
-- The in-app "Usage Notes" section in `mainPage()` when behavior visible to users changes
+Users install and update these apps through HPM. HPM reads each app folder's `hpm-packageManifest.json`
+(listed in `hpm-repository.json`) and offers an update when `version` changes; it then downloads the code from
+the `location` URLs on `main`. A release is therefore a merge to `main` with these updated together:
+
+1. **Version number**: semantic versioning, `MAJOR.MINOR.PATCH`:
+   - MAJOR: major rewrites or breaking changes (e.g. settings reset or behavior users must react to)
+   - MINOR: new features
+   - PATCH: bug fixes only
+2. **`hpm-packageManifest.json`** in the app folder: normally only `version` and `releaseNotes` change. `releaseNotes`
+   is a single-line JSON string with a `\n` before each line, e.g.
+   `"- Add X\n- Bug fix for Y"`. It replaces the previous release's notes; it isn't appended to them. Leave the other
+   fields (ids, `location`s, `dateReleased`) alone unless a release specifically needs them changed.
+   `hpm-repository.json` only needs changing when a package is added or its description changes.
+3. **Changelog comment** at the top of the app's main `.groovy` file: append an entry for the new version.
+   It's the running history of all releases. Follow the existing format:
+   ```
+    *  3.8.0 - 2026-12-08 - First change
+    *                     - Second change
+   ```
+   The release notes in the manifest are normally the same lines as this entry.
+4. **Version in code**, where the app shows one (Schedule Manager: `state.version` in `titleVersion()`).
+5. **Docs**: the app's `README.md` (and the root `README.md` summary if the feature list changes). For Schedule
+   Manager, also the in-app "Usage Notes" section in `mainPage()` when behavior visible to users changes.
 
 ## Testing: there is a harness
 
@@ -20,6 +38,8 @@ Update all of these together:
 `apps/schedule-manager/test/README.md` before testing. In short: build a test copy of the child app with
 `harness/build_test_app.py`, install it as separate app code, then run `tests/api_test.py` and `tests/ui_popup_test.js`.
 Use it for any change to the child app, and extend it (suites, test driver commands) alongside new features.
+When a release changes inputs or the shape of saved state, also run the upgrade test in that README (old release ->
+new code on the same app code entry, the way HPM updates).
 
 Hub safety:
 - Never install test builds over app code that real instances use. The `evcallia` and `evcallia-dev` namespaces
@@ -47,4 +67,5 @@ without a login.
 - Device commands invoked from an app run asynchronously; poll attributes rather than reading them immediately.
 - The child app's JavaScript lives inside Groovy GStrings: escape `$` as `\$` and avoid JS template literals unless
   escaped.
-- Input type `capability.*` lists every device.
+- Input type `capability.*` lists every device. Changing an existing input's capability type (e.g. a capability list
+  to `capability.*`) keeps the devices users already selected; verified with the upgrade test.

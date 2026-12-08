@@ -100,6 +100,17 @@ class Results:
         return [n for n, ok in self.items if not ok]
 
 
+def suite_selection(hub, r, d):
+    res = hub.reset({})  # no explicit types: the app infers them as for a newly selected device
+    types = res.get("devices", {})
+    r.check("device with no supported type starts as Custom", all(types.get(x) == "Custom" for x in d["actuators"]), types)
+    r.check("switch-capable device starts as Switch", types.get(d["SW"]) == "Switch", types)
+    st = hub.state()
+    r.check("inferred Custom schedules default restore off",
+            all(s["restore"] is False for x in d["actuators"] for s in st[x]["schedules"].values()))
+    r.check("Switch schedules keep restore on", all(s["restore"] is True for s in st[d["SW"]]["schedules"].values()))
+
+
 def suite_meta(hub, r, d):
     hub.reset(d["custom_fixture"])
     a = d["A"]
@@ -109,7 +120,7 @@ def suite_meta(hub, r, d):
     names = [c["name"] for c in res["commands"]]
     r.check("commands sorted alphabetically", names == sorted(names, key=str.lower), names)
     expected = ["vacuumScene", "setMode", "setVolume", "setBrightness", "setDecimal", "setFanLevel",
-                "setPayload", "multi", "startClean", "on", "off"]
+                "setPayload", "multi", "startClean"]
     r.check("all driver commands listed", all(n in cmds for n in expected), names)
     sm = cmds["setMode"]["params"][0]
     r.check("'*' stripped from label and marks required", sm["name"] == "Set Mode" and sm["required"] is True, sm)
@@ -168,20 +179,21 @@ def suite_save(hub, r, d):
     r.check("NUMBER display unquoted", res.get("success") and res.get("display") == "setBrightness(75)", res)
     r.check("getCustomCommands returns saved command",
             hub.commands(b, sb)["current"] == {"command": "setMode", "args": ["Home"]})
-    # Type toggle through the real button path
     sd = hub.sched(dd)
-    hub.button(f"setCapabilityCustom|{dd}")
-    st = hub.state()[dd]
-    r.check("type toggle to Custom", st["capability"] == "Custom", st["capability"])
-    r.check("toggling to Custom turns restore off", st["schedules"][sd]["restore"] is False, st["schedules"][sd])
     res = hub.save(dd, sd, "multi", ["x", "5", "b"])
     r.check("multi-param saved", res.get("success") and res.get("display") == 'multi("x", 5, "b")', res)
     html = hub.call("getScheduleTable")
     r.check("table shows escaped command text", "vacuumScene(&quot;10052069 &quot;)" in html)
-    r.check("table offers Custom type for any device", f"setCapabilityCustom|{sw}" in html)
+    r.check("table offers Custom type for a Switch device", f"setCapabilityCustom|{sw}" in html)
     r.check("table wires the command popup", "customCommandPopup(" in html)
     r.check("Custom rows have no level button", f"desiredLevel|{a}|" not in html)
-    r.check("device in both pickers rendered once", html.count(f"/device/edit/{dd}'") == 1)
+    r.check("each selected device rendered once", all(html.count(f"/device/edit/{x}'") == 1 for x in d["actuators"] + [sw]))
+    # Type toggle through the real button path
+    ssw = hub.sched(sw)
+    hub.button(f"setCapabilityCustom|{sw}")
+    st = hub.state()[sw]
+    r.check("type toggle Switch -> Custom", st["capability"] == "Custom", st["capability"])
+    r.check("toggling to Custom turns restore off", st["schedules"][ssw]["restore"] is False, st["schedules"][ssw])
     r.check("new run on a Custom device defaults restore off",
             (hub.button(f"addNew|{a}") or True) and all(s["restore"] is False for s in hub.state()[a]["schedules"].values()))
 
@@ -237,7 +249,7 @@ def suite_copy(hub, r, d):
     sb = hub.sched(b)
     hub.save(b, sb, "setFanLevel", ["high"])
     targets = hub.call("getCopyTargetDevices", params=f"&deviceId={b}")
-    r.check("copy targets are the other Custom devices", set(targets) == {a, c, sw}, targets)
+    r.check("copy targets are the other Custom devices", set(targets) == {a, c, d["D"], sw}, targets)
     res = hub.call("copyScheduleToDevices", {"deviceId": b, "scheduleId": sb, "targetDeviceIds": [c, sw], "link": True})
     skipped = {x["deviceId"]: x["reason"] for x in res.get("skipped", [])}
     r.check("copy to same driver succeeds", res.get("copied") == 1, res)
@@ -298,7 +310,7 @@ def suite_cron(hub, r, d, tz):
     expect_device(hub, r, dd, "setBrightness", "[42]", "Integer", "hub scheduler fires custom command")
 
 
-SUITES = ["meta", "validate", "save", "exec", "copy", "restore", "regression"]
+SUITES = ["selection", "meta", "validate", "save", "exec", "copy", "restore", "regression"]
 
 
 def main():
@@ -310,8 +322,8 @@ def main():
     cfg = json.load(open(args.config))
     hub = Hub(cfg)
     a, b, c, dd = cfg["actuators"]
-    d = {"A": a, "B": b, "C": c, "D": dd, "SW": cfg["switch"]}
-    d["custom_fixture"] = {a: "Custom", b: "Custom", c: "Custom", dd: "Switch", cfg["switch"]: "Switch"}
+    d = {"A": a, "B": b, "C": c, "D": dd, "SW": cfg["switch"], "actuators": [a, b, c, dd]}
+    d["custom_fixture"] = {a: "Custom", b: "Custom", c: "Custom", dd: "Custom", cfg["switch"]: "Switch"}
 
     selected = args.only.split(",") if args.only else SUITES + (["cron"] if args.cron else [])
     r = Results()

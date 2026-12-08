@@ -27,9 +27,9 @@ test/
 
 | Endpoint | Does |
 |---|---|
-| `POST /testButton {name}` | `appButtonHandler(name)` then `displayTable()`, the same as clicking a table button (e.g. `setCapabilityCustom|<deviceId>`, `restoreToggle|<deviceId>|<scheduleId>`, `updateButton`, `restoreStateButton`) |
+| `POST /testButton {name}` | `appButtonHandler(name)` then `displayTable()`, the same as clicking a table button (e.g. `setCapabilityCustom\|<deviceId>`, `restoreToggle\|<deviceId>\|<scheduleId>`, `updateButton`, `restoreStateButton`) |
 | `POST /testRun {deviceId, scheduleId}` | `switchHandler()`, the same as a schedule firing |
-| `POST /testReset {devices: {id: type}}` | Gives every selected device one default schedule and sets the listed types |
+| `POST /testReset {devices: {id: type}}` | Gives every selected device one default schedule. Listed devices get the given type; the rest get the type the app infers for a newly selected device |
 | `GET /testState` | `state.devices` |
 | `GET /testDevice?deviceId=` | Current attributes of a selected device |
 
@@ -39,13 +39,12 @@ The build also logs `SMTEST_TOKEN <token>` whenever `updated()` runs.
 
 1. **Test driver:** install `drivers/sm-test-actuator.groovy` as driver code.
 2. **Devices:** create four devices with the **SM Test Actuator** driver (A, B, C, D) and one **Virtual Switch**.
+   The test driver deliberately has no supported type (no Switch, Lock, etc.), so it starts as Custom.
 3. **Test build:** `python3 harness/build_test_app.py`, then install `build/schedule-manager-child-test.groovy`
    as **new** app code and enable OAuth on it. The build is renamed into the `evcallia.smtest` namespace and needs
    no parent app. The script refuses `evcallia` and `evcallia-dev`.
-4. **Instance:** create an instance of *Schedule Manager (Child App) TEST* and set:
-   - **Select Devices:** the Virtual Switch and actuator D
-   - **Select Devices for Custom Commands:** actuators A, B, C and D (D is deliberately in both lists)
-   - a name, then click **Done**
+4. **Instance:** create an instance of *Schedule Manager (Child App) TEST*, give it a name, select all five
+   devices under **Select Devices**, and click **Done**.
 5. **Config:** copy `config.example.json` to `config.json` and fill in the hub URL, the instance's app id,
    the device ids, and the token. Find the token by searching the instance's logs for `SMTEST_TOKEN`.
 6. **UI dependencies:** run `npm install` in this folder.
@@ -68,6 +67,23 @@ replacements in the script.
 
 When adding a feature, add fixtures to `testReset` callers and a suite to `api_test.py`. If the feature needs a
 new parameter shape or command, add it to the test driver.
+
+## Upgrade test (when a release changes inputs or saved state)
+
+Checks that settings from an older release survive the new code, e.g. after an input's type changes.
+
+```
+python3 harness/build_test_app.py --ref main --no-harness --name "UPGRADE TEST" --out build/upgrade-old.groovy
+python3 harness/build_test_app.py --name "UPGRADE TEST" --out build/upgrade-new.groovy
+```
+
+1. Install `upgrade-old.groovy` as new app code, enable OAuth, and configure an instance the way users would have
+   (select devices, set up schedules).
+2. Update **that same app code** with `upgrade-new.groovy` without pressing Done. This is what an HPM update does.
+   Open the instance and check its selections and table are intact.
+3. Press **Done**, then use the harness endpoints (token from the `SMTEST_TOKEN` log line) to check `testState`
+   and run a schedule with `testRun`.
+4. Delete the upgrade instance and its app code.
 
 ## Teardown
 

@@ -4,7 +4,7 @@
 // Endpoints drive the same code paths the UI uses:
 //   POST /testButton  {name}               -> appButtonHandler(name) + displayTable(), i.e. clicking a table button
 //   POST /testRun     {deviceId, scheduleId} -> switchHandler(), i.e. a schedule firing
-//   POST /testReset   {devices: {id: type}} -> replace state.devices with one default schedule per device
+//   POST /testReset   {devices: {id: type}} -> one default schedule per selected device; unlisted devices get the inferred type
 //   GET  /testState                         -> state.devices
 //   GET  /testDevice?deviceId=              -> current attribute values of a selected device
 // The OAuth token is logged as "SMTEST_TOKEN <token>" whenever updated() runs.
@@ -29,20 +29,18 @@ def testRun() {
 }
 
 def testReset() {
-    // Every selected device gets a fresh entry (the app expects one per selected device);
-    // devices not listed keep their current type.
+    // Every selected device gets one fresh default schedule. Listed devices get the given
+    // type; the rest get the type the app infers for a newly selected device.
     Map wanted = request.JSON?.devices ?: [:]
     Map fresh = [:]
     getSelectedDevices().each { dev ->
         String id = dev.id.toString()
-        String type = (wanted[id] ?: state.devices?.get(id)?.capability ?: "Switch").toString()
-        def schedule = generateDefaultSchedule()
-        if (type == "Custom") schedule.restore = false
-        fresh[id] = [zone: 0, capability: type, schedules: [(UUID.randomUUID().toString()): schedule]]
+        String type = (wanted[id] ?: getInitialCapability(dev)).toString()
+        fresh[id] = [zone: 0, capability: type, schedules: [(UUID.randomUUID().toString()): newScheduleFor(type)]]
     }
     state.devices = fresh
     updated()
-    render contentType: "application/json", data: JsonOutput.toJson([ok: true, devices: fresh.keySet()])
+    render contentType: "application/json", data: JsonOutput.toJson([ok: true, devices: fresh.collectEntries { k, v -> [k, v.capability] }])
 }
 
 def testState() {
