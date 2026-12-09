@@ -6,7 +6,7 @@ the same code paths as the UI, and a test driver records exactly what each comma
 
 | Suite | What it covers |
 |---|---|
-| `tests/api_test.py` | Command metadata, validation, saving, the table, running commands (argument types as received by the driver), copy/link, restore, mode restrictions and "only restore when coming from an unselected mode" (simulated mode events; the hub's mode is never changed), Button/Lock/Door popups, Switch regression, and optionally a real scheduled run (`--cron`) |
+| `tests/api_test.py` | Command metadata, validation, saving, the table, running commands (argument types as received by the driver), blank optional parameters, copy/link (including changing a linked command), restore (including type changes through Custom), mode restrictions and "only restore when coming from an unselected mode" (simulated mode events; the hub's mode is never changed), Button/Lock/Door popups, Switch regression, and optionally a real scheduled run (`--cron`) |
 | `tests/ui_popup_test.js` | The custom command, button action, lock/door action, type-change confirmation and copy "skipped targets" popups: the real page script from the child app runs in jsdom against the live test instance |
 
 Each suite resets its own fixtures, so runs are repeatable.

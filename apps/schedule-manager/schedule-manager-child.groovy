@@ -445,7 +445,7 @@ def updateButtonConfig() {
     if (buttonNumber != null) {
         state.devices[deviceId].schedules[scheduleId].buttonNumber = buttonNumber
     }
-    if (buttonAction) {
+    if (buttonAction && ["doubleTap", "hold", "push", "release"].contains(buttonAction)) {
         state.devices[deviceId].schedules[scheduleId].buttonAction = buttonAction
     }
     syncLinkedSchedules(deviceId, scheduleId)
@@ -514,6 +514,25 @@ def updateCustomCommand() {
     Map result = prepareCustomCommand(dev, command, args)
     if (result.error) {
         return render(contentType: "application/json", data: JsonOutput.toJson([success: false, error: result.error]))
+    }
+
+    // Linked schedules get the same command, so every linked device must support it too
+    String linkGroup = schedule.linkGroup?.toString()
+    if (linkGroup) {
+        List<String> linkedErrors = []
+        state.devices.each { memberDeviceId, memberConfig ->
+            if (memberDeviceId.toString() == deviceId) return
+            boolean linked = memberConfig.schedules?.any { memberScheduleId, memberSchedule -> memberSchedule?.linkGroup?.toString() == linkGroup }
+            if (!linked) return
+            def memberDevice = findSelectedDevice(memberDeviceId.toString())
+            String memberError = memberDevice ? prepareCustomCommand(memberDevice, command, args).error : "is no longer selected"
+            if (memberError) linkedErrors << "${memberDevice ?: memberDeviceId}: ${memberError}".toString()
+        }
+        if (linkedErrors) {
+            String error = "This schedule is linked, and a linked device can't run this command. " + linkedErrors.join("; ") +
+                    ". Unlink the schedule or choose a command every linked device supports."
+            return render(contentType: "application/json", data: JsonOutput.toJson([success: false, error: error]))
+        }
     }
 
     schedule.customCommand = command
@@ -685,6 +704,17 @@ private String getInitialCapability(dev) {
     if ("GarageDoorControl" in caps) return "Door"
     if ("Switch" in caps) return "Switch"
     return "Custom"
+}
+
+// When a device leaves the Custom type, puts back each schedule's restore choice from before it became Custom.
+private void restoreSettingsAfterCustom(String deviceId) {
+    if (state.devices[deviceId]?.capability != "Custom") return
+    state.devices[deviceId].schedules?.each { scheduleId, sched ->
+        if (sched.containsKey("restoreBeforeCustom")) {
+            sched.restore = sched.restoreBeforeCustom
+            sched.remove("restoreBeforeCustom")
+        }
+    }
 }
 
 // A default schedule for a device of the given type. Custom command schedules don't
@@ -1133,6 +1163,7 @@ String loadThemeCSS() {
                 --sm-unchecked: black;
                 --sm-level: MediumBlue;
                 --sm-purple: purple;
+                --sm-custom: #7E57C2;
                 --sm-badge-text: #0D47A1;
                 --sm-badge-active-text: #1B5E20;
                 --sm-badge-secondary-text: #004D40;
@@ -1158,6 +1189,7 @@ String loadThemeCSS() {
                 --sm-unchecked: var(--text-color-secondary, rgba(255, 255, 255, 0.6));
                 --sm-level: #90CAF9;
                 --sm-purple: #CE93D8;
+                --sm-custom: #B39DDB;
                 --sm-badge-text: #90CAF9;
                 --sm-badge-active-text: #A5D6A7;
                 --sm-badge-secondary-text: #80CBC4;
@@ -2234,6 +2266,8 @@ String displayTable() {
         def (deviceId, scheduleId) = state.restoreToggle.tokenize('|')
         touchedSchedules << [deviceId, scheduleId]
 
+        // An explicit choice replaces any restore setting saved from before the device became Custom
+        state.devices[deviceId].schedules[scheduleId].remove("restoreBeforeCustom")
         if (state.devices[deviceId].schedules[scheduleId].restore) {
             state.devices[deviceId].schedules[scheduleId].restore = false
         } else {
@@ -2258,6 +2292,7 @@ String displayTable() {
     // Type/Capability
     if (state.setCapabilityShade) {
         def deviceId = state.setCapabilityShade
+        restoreSettingsAfterCustom(deviceId)
         unlinkDeviceSchedulesForCapabilityChange(deviceId, "Shade")
         state.devices[deviceId].capability = "Shade"
         state.devices[deviceId].schedules.each { _, sched ->
@@ -2270,6 +2305,7 @@ String displayTable() {
 
     if (state.setCapabilityDimmer) {
         def deviceId = state.setCapabilityDimmer
+        restoreSettingsAfterCustom(deviceId)
         unlinkDeviceSchedulesForCapabilityChange(deviceId, "Dimmer")
         state.devices[deviceId].capability = "Dimmer"
         state.devices[deviceId].schedules.each { _, sched ->
@@ -2282,6 +2318,7 @@ String displayTable() {
 
     if (state.setCapabilitySwitch) {
         def deviceId = state.setCapabilitySwitch
+        restoreSettingsAfterCustom(deviceId)
         unlinkDeviceSchedulesForCapabilityChange(deviceId, "Switch")
         state.devices[deviceId].capability = "Switch"
         state.devices[deviceId].schedules.each { _, sched ->
@@ -2292,6 +2329,7 @@ String displayTable() {
 
     if (state.setCapabilityButton) {
         def deviceId = state.setCapabilityButton
+        restoreSettingsAfterCustom(deviceId)
         unlinkDeviceSchedulesForCapabilityChange(deviceId, "Button")
         state.devices[deviceId].capability = "Button"
         state.devices[deviceId].schedules.each { _, sched ->
@@ -2302,6 +2340,7 @@ String displayTable() {
 
     if (state.setCapabilityLock) {
         def deviceId = state.setCapabilityLock
+        restoreSettingsAfterCustom(deviceId)
         unlinkDeviceSchedulesForCapabilityChange(deviceId, "Lock")
         state.devices[deviceId].capability = "Lock"
         state.devices[deviceId].schedules.each { _, sched ->
@@ -2312,6 +2351,7 @@ String displayTable() {
 
     if (state.setCapabilityDoor) {
         def deviceId = state.setCapabilityDoor
+        restoreSettingsAfterCustom(deviceId)
         unlinkDeviceSchedulesForCapabilityChange(deviceId, "Door")
         state.devices[deviceId].capability = "Door"
         state.devices[deviceId].schedules.each { _, sched ->
@@ -2328,7 +2368,9 @@ String displayTable() {
         state.devices[deviceId].schedules.each { _, sched ->
             sched.skipComparison = "-"
             if (changed) {
-                // Restore settings were chosen for the previous type; custom commands default to not restoring
+                // Custom commands default to not restoring. Keep the previous choice so it comes back if the
+                // device leaves Custom (the type link cycles through Custom, e.g. Switch -> Custom -> Dimmer).
+                sched.restoreBeforeCustom = sched.restore
                 sched.restore = false
             }
         }
@@ -2563,7 +2605,7 @@ String renderScheduleTableMarkup() {
                           "<span style='display:block;font-size:24px'><iconify-icon icon='material-symbols:${switchIcon}'></iconify-icon></span>" +
                           "</td>"
         } else if (deviceCapability == "Custom") {
-            statusCell = "<td ${spanClassAttr} rowspan='$scheduleCount' title='Custom command device' style='color:#7E57C2;font-weight:bold;text-align:center'>" +
+            statusCell = "<td ${spanClassAttr} rowspan='$scheduleCount' title='Custom command device' style='color:var(--sm-custom, #7E57C2);font-weight:bold;text-align:center'>" +
                           "<span style='display:block;font-size:24px'><iconify-icon icon='material-symbols:terminal'></iconify-icon></span>" +
                           "</td>"
         } else {
@@ -2739,7 +2781,7 @@ String renderScheduleTableMarkup() {
                 // Custom devices run a chosen command (with parameters) instead of on/off
                 String commandText = formatCustomCommand(schedule, dev)
                 String commandLabel = commandText ? "<span style='font-family:monospace;font-size:13px;word-break:break-all'>${escapeHtmlText(commandText)}</span>" : "Select Command"
-                desiredStateButton = buttonLink("customCommand|$deviceAndScheduleId", "Custom", commandText ? "#7E57C2" : "#757575", "15px", commandLabel)
+                desiredStateButton = buttonLink("customCommand|$deviceAndScheduleId", "Custom", commandText ? "var(--sm-custom, #7E57C2)" : "var(--sm-help, #757575)", "15px", commandLabel)
                 desiredLevelButton = ""
             } else if (state.devices["$dev.id"].capability == "Shade") {
                 // Shades use a direct 0-100 position instead of on/off state.

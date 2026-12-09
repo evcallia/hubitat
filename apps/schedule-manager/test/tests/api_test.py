@@ -268,6 +268,63 @@ def suite_copy(hub, r, d):
     r.check("unknown source returns error body", isinstance(res, dict) and res.get("success") is False, res)
 
 
+def suite_typerestore(hub, r, d):
+    """A type change that passes through Custom keeps each schedule's restore choice."""
+    sw = d["SW"]
+    hub.reset({**d["custom_fixture"], sw: "Switch"})
+    s = hub.sched(sw)
+    restore = lambda: hub.state()[sw]["schedules"][s]
+    r.check("Switch schedule starts with restore on", restore().get("restore") is True, restore())
+    hub.button(f"setCapabilityCustom|{sw}")
+    r.check("changing to Custom turns restore off", restore().get("restore") is False, restore())
+    hub.button(f"setCapabilitySwitch|{sw}")
+    r.check("changing back from Custom puts restore back on", restore().get("restore") is True and "restoreBeforeCustom" not in restore(), restore())
+    hub.button(f"setCapabilityCustom|{sw}")
+    hub.button(f"restoreToggle|{sw}|{s}")  # explicitly on
+    hub.button(f"restoreToggle|{sw}|{s}")  # explicitly off
+    hub.button(f"setCapabilitySwitch|{sw}")
+    r.check("a restore choice made while Custom is kept after leaving Custom", restore().get("restore") is False, restore())
+
+
+def suite_linkvalidate(hub, r, d):
+    """Changing a linked Custom schedule's command checks every linked device first."""
+    a, sw = d["A"], d["SW"]
+    hub.reset({**d["custom_fixture"], sw: "Custom"})
+    sa = hub.sched(a)
+    hub.save(a, sa, "on", [])
+    res = hub.call("copyScheduleToDevices", {"deviceId": a, "scheduleId": sa, "targetDeviceIds": [sw], "link": True})
+    r.check("actuator and switch linked on on()", res.get("copied") == 1, res)
+    res = hub.save(a, sa, "startClean", [])
+    r.check("a command a linked device lacks is refused", res.get("success") is False and "startClean" in res.get("error", ""), res)
+    linked = [x for x in hub.state()[sw]["schedules"].values() if x.get("linkGroup")]
+    r.check("the linked schedule keeps its command", linked and linked[0].get("customCommand") == "on", linked)
+    r.check("the edited schedule keeps its command", hub.state()[a]["schedules"][sa].get("customCommand") == "on")
+
+
+def suite_optionalargs(hub, r, d):
+    """Blank trailing optional parameters are left out of the call (as Hubitat's own apps call setLevel(level)).
+    The command is sent with fewer arguments, so drivers whose method has no default for them can't run it."""
+    a = d["A"]
+    hub.reset(d["custom_fixture"])
+    s = hub.sched(a)
+    hub.save(a, s, "declaredExtra", ["x", ""])
+    before = hub.calls(a)
+    hub.run(a, s)
+    r.check("blank optional parameter is left out (method takes fewer than declared)",
+            hub.wait_calls(a, before + 1) and hub.device(a).get("lastArgs") == "[x]", hub.device(a))
+
+
+def suite_buttonvalidate(hub, r, d):
+    """Only known button actions are saved (the action is written into the table's onclick)."""
+    bt = d["BTN"]
+    hub.reset(d["custom_fixture"])
+    sb = hub.sched(bt)
+    hub.call("updateButtonConfig", {"deviceId": bt, "scheduleId": sb, "buttonAction": "push", "buttonNumber": 1})
+    hub.call("updateButtonConfig", {"deviceId": bt, "scheduleId": sb, "buttonAction": 'x",alert(1),"'})
+    action = hub.state()[bt]["schedules"][sb].get("buttonAction")
+    r.check("unknown button action is not saved", action == "push", action)
+
+
 def suite_restore(hub, r, d):
     a, b = d["A"], d["B"]
     hub.reset(d["custom_fixture"])
@@ -476,7 +533,7 @@ def suite_cron(hub, r, d, tz):
     expect_device(hub, r, dd, "setBrightness", "[42]", "Integer", "hub scheduler fires custom command")
 
 
-SUITES = ["selection", "meta", "validate", "save", "exec", "copy", "restore", "mode", "modefrom", "button", "lockdoor", "regression"]
+SUITES = ["selection", "meta", "validate", "save", "exec", "copy", "linkvalidate", "restore", "typerestore", "mode", "modefrom", "button", "buttonvalidate", "optionalargs", "lockdoor", "regression"]
 
 
 def main():

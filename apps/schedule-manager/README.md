@@ -82,14 +82,17 @@ Any device can run one of its own commands on a schedule, similar to Rule Machin
    - Enum parameters are shown as a dropdown of the driver's allowed values (for example `Disarmed`, `Home`, `Away`).
    - Number parameters accept numbers and respect any range the driver declares.
    - Text parameters are sent exactly as typed, including spaces.
-   - Parameters marked `*` are required. Optional parameters may be left blank.
+   - Parameters marked `*` are required. Optional parameters may be left blank; blank ones at the end are left out of the
+     command, the way Hubitat's own apps call it. If a driver logs an error when an optional parameter is left blank,
+     fill that parameter in.
 4. Submit. The table shows the command that will run, for example `setMode("Home")` or `vacuumScene("10052069 ")`.
 
 The command and parameters are checked when saved, copied, and run. If the device no longer supports the command or a value is no longer valid, the run is skipped and an error is logged.
 
 Restoring after a hub reboot or mode change is **off by default** for custom command schedules, since re-running commands such as "start cleaning" is rarely wanted. Enable it per schedule in the **Restore** column when it makes sense, such as for an alarm mode. Custom command devices are not changed when "Turn off all devices in unselected modes" runs.
 
-Custom command schedules are only copied to devices that support the same command and parameters.
+Custom command schedules are only copied to devices that support the same command and parameters. A linked schedule's
+command can only be changed to one that every linked device supports.
 
 Changing a device's selected type unlinks that device's linked schedules because schedule fields are not necessarily compatible across types. Schedule Manager displays a confirmation before making this change. Other members remain linked when at least two are left.
 

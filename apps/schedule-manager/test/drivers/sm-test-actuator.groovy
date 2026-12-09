@@ -26,6 +26,8 @@ metadata {
         // Shared with the Virtual Switch, so a Custom schedule can be copied/linked between them.
         // Declared without the Switch capability and without off(), so the device still starts as Custom.
         command "on"
+        // Declares an optional parameter the method doesn't take (common for capability commands like setLevel)
+        command "declaredExtra", [[name: "First*", type: "STRING"], [name: "Second", type: "NUMBER"]]
     }
 }
 
@@ -64,3 +66,4 @@ def setFanLevel(v) { record("setFanLevel", [v]) }
 def setPayload(p) { record("setPayload", [p]) }
 def multi(a, b = null, c = null) { record("multi", [a, b, c]) }
 def on() { record("on", []) }
+def declaredExtra(a) { record("declaredExtra", [a]) }
