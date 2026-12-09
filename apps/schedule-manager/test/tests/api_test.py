@@ -361,6 +361,59 @@ def suite_mode(hub, r, d):
                       "mode": {"value": None}}, updated=True)
 
 
+def suite_modefrom(hub, r, d):
+    """'Only restore when coming from an unselected mode': simulated mode events, the hub's mode is never changed."""
+    sw = d["SW"]
+    hub.reset(d["custom_fixture"])
+    s = hub.sched(sw)  # Switch schedule, desired "on", restore on by default
+    hub.set_time(sw, s, "00:01")
+    hub.button("updateButton")
+
+    def force_off():
+        # Run the schedule as "off", then set it back to "on" without running, so a restore is observable.
+        # The run needs the mode restriction off (the hub's real mode is the unselected one). Settings are
+        # changed without updated(), which would re-record the hub's real mode as the previous mode.
+        hub.settings({"modeBool": {"value": False, "type": "bool"}})
+        hub.button(f"desiredState|{sw}|{s}")
+        hub.run(sw, s)
+        r.check("switch turned off for the next step", hub.wait_attr(sw, "switch", "off"))
+        hub.button(f"desiredState|{sw}|{s}")
+        hub.settings({"modeBool": {"value": True, "type": "bool"}})
+
+    def change_to(m):
+        hub.call("testModeChange", {"mode": m})
+        time.sleep(3)
+        return hub.device(sw).get("switch")
+
+    info = hub.settings({"modeBool": {"value": True, "type": "bool"}})
+    unselected = info["currentMode"]  # updated() records the hub's real mode as the previous mode
+    others = [m for m in info["modes"] if m != unselected]
+    if len(others) < 2:
+        r.check("hub has two other modes to treat as selected", False, info["modes"])
+        return
+    m1, m2 = others[0], others[1]
+    try:
+        hub.settings({"mode": {"value": [m1, m2], "type": "mode"},
+                      "restoreAfterModeChangeBool": {"value": True, "type": "bool"},
+                      "restoreOnlyFromUnselectedModeBool": {"value": True, "type": "bool"}}, updated=True)
+        force_off()
+        r.check(f"option on: {unselected} (unselected) -> {m1} restores", change_to(m1) == "on")
+        force_off()
+        r.check(f"option on: {m1} -> {m2} (both selected) does not restore", change_to(m2) == "off")
+        change_to(unselected)
+        r.check(f"option on: {m2} -> {unselected} -> {m1} restores again", change_to(m1) == "on")
+
+        hub.settings({"restoreOnlyFromUnselectedModeBool": {"value": False, "type": "bool"}}, updated=True)
+        change_to(m1)  # previous mode is now selected
+        force_off()
+        r.check(f"option off: {m1} -> {m2} restores (existing behavior)", change_to(m2) == "on")
+    finally:
+        hub.settings({"modeBool": {"value": False, "type": "bool"},
+                      "restoreAfterModeChangeBool": {"value": False, "type": "bool"},
+                      "restoreOnlyFromUnselectedModeBool": {"value": False, "type": "bool"},
+                      "mode": {"value": None}}, updated=True)
+
+
 def suite_button(hub, r, d):
     """Button type: the table opens a popup instead of inline dropdowns; saving and running are unchanged."""
     bt = d["BTN"]
@@ -423,7 +476,7 @@ def suite_cron(hub, r, d, tz):
     expect_device(hub, r, dd, "setBrightness", "[42]", "Integer", "hub scheduler fires custom command")
 
 
-SUITES = ["selection", "meta", "validate", "save", "exec", "copy", "restore", "mode", "button", "lockdoor", "regression"]
+SUITES = ["selection", "meta", "validate", "save", "exec", "copy", "restore", "mode", "modefrom", "button", "lockdoor", "regression"]
 
 
 def main():

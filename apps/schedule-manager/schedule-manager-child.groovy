@@ -96,6 +96,7 @@
  *                     - Button, lock and garage door schedules: choose the action (and button number) in a popup instead of dropdowns in the table
  *                     - Device type change confirmation and copy "skipped targets" messages use the app's popup instead of browser dialogs
  *                     - Support Hubitat's dark mode in the schedule table, popups and settings text
+ *                     - Option to restore after a mode change only when coming from an unselected mode (e.g. Away -> Evening, not Evening -> Night)
  */
 
 import groovy.json.JsonOutput
@@ -213,6 +214,9 @@ def mainPage() {
                 input name: "mode", type: "mode", title: getFormat("important2", "<b>Select mode(s) for schedules to run</b>"), defaultValue: false, submitOnChange: true, style: 'margin-left:70px', multiple: true
                 input name: "turnOffUnselectedModesBool", type: "bool", title: getFormat("important2", "<b>Turn off all devices in unselected modes?</b><br><small>When the mode changes to an unselected option, all controllable devices will be turned off.</small><br><small>Additionally, locks will be locked, doors will be closed, and shades will be closed.</small>"), defaultValue: false, submitOnChange: true, style: 'margin-left:70px'
                 input name: "restoreAfterModeChangeBool", type: "bool", title: getFormat("important2", "<b>Restore to latest schedule after mode change?</b><br><small>When the mode changes to a selected option, devices will be restored using the latest schedule.<br>Adds \"Restore\" column.</small>"), defaultValue: false, submitOnChange: true, style: 'margin-left:70px'
+                if (restoreAfterModeChangeBool) {
+                    input name: "restoreOnlyFromUnselectedModeBool", type: "bool", title: getFormat("important2", "<b>Only restore when coming from an unselected mode?</b><br><small>For example Away -> Evening restores, but Evening -> Night (both selected) leaves devices as they are.</small>"), defaultValue: false, submitOnChange: true, style: 'margin-left:130px'
+                }
             }
             input name: "switchActivationBool", type: "bool", title: getFormat("important2", "<b>Only run schedules when a specific switch is set</b>"), defaultValue: false, submitOnChange: true, style: 'margin-left:10px'
             if (switchActivationBool) {
@@ -248,6 +252,7 @@ def mainPage() {
                     <ul>
                         <li>Optional: Turn off devices when mode changes to an unselected mode. Locks will auto-lock, garage doors/gates will auto-close, and shades will close.</li>
                         <li>Optional: Restore devices to latest schedule when mode changes to a selected mode. When this option is selected, a new column called "Restore" will appear in the table where you can manage this setting for individual times.</li>
+                        <li>Optional: Only restore when coming from an unselected mode. For example, with Evening and Night selected, Away -> Evening restores but Evening -> Night leaves devices as they are.</li>
                     </ul>
                     <li>Optional: Select a switch that needs to be set on/off in order for schedules to run. This can be used as an override switch or essentially a pause button for all schedules.</li>
                     <li>Optional: Select whether you want device to first receive an 'on' command before a 'setLevel' command. Useful if a device does not turn on via a 'setLevel' command.</li>
@@ -3358,7 +3363,10 @@ def handleHubBootUp(evt) {
 
 def handleModeChange(evt) {
     String currentMode = evt?.value ?: location?.mode
-    logDebug "Mode changed to ${currentMode}"
+    // Remember the mode we came from (the event doesn't carry it); recorded before any early return
+    String previousMode = state.lastMode
+    state.lastMode = currentMode
+    logDebug "Mode changed to ${currentMode} (from ${previousMode ?: 'unknown'})"
 
     if (!modeBool) {
         logDebug "Mode change handling skipped - mode restriction disabled"
@@ -3394,6 +3402,11 @@ def handleModeChange(evt) {
     }
 
     if (restoreAfterModeChangeBool) {
+        // A previous mode that is unknown (e.g. just after an update) is treated as unselected, so restore still happens
+        if (restoreOnlyFromUnselectedModeBool && previousMode && selectedModes.contains(previousMode)) {
+            logDebug "Mode change ${previousMode} -> ${currentMode} is between selected modes - restore skipped"
+            return
+        }
         logDebug "Mode ${currentMode} is selected - restoring devices to latest schedule"
         restoreState()
     }
@@ -4143,6 +4156,7 @@ void initialize() {
 
     if (modeBool && (turnOffUnselectedModesBool || restoreAfterModeChangeBool)) {
         subscribe(location, "mode", handleModeChange)
+        state.lastMode = location?.mode?.toString()
         logDebug "Subscribed to mode change events"
     }
 

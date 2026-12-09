@@ -74,6 +74,7 @@ def testSettings() {
 }
 
 def testModeChange() {
+    String before = state.lastMode
     handleModeChange([value: request.JSON?.mode?.toString()])
-    render contentType: "application/json", data: JsonOutput.toJson([ok: true])
+    render contentType: "application/json", data: JsonOutput.toJson([ok: true, previousMode: before, lastMode: state.lastMode])
 }

@@ -6,7 +6,7 @@ the same code paths as the UI, and a test driver records exactly what each comma
 
 | Suite | What it covers |
 |---|---|
-| `tests/api_test.py` | Command metadata, validation, saving, the table, running commands (argument types as received by the driver), copy/link, restore, mode restrictions (simulated mode events; the hub's mode is never changed), Button/Lock/Door popups, Switch regression, and optionally a real scheduled run (`--cron`) |
+| `tests/api_test.py` | Command metadata, validation, saving, the table, running commands (argument types as received by the driver), copy/link, restore, mode restrictions and "only restore when coming from an unselected mode" (simulated mode events; the hub's mode is never changed), Button/Lock/Door popups, Switch regression, and optionally a real scheduled run (`--cron`) |
 | `tests/ui_popup_test.js` | The custom command, button action, lock/door action, type-change confirmation and copy "skipped targets" popups: the real page script from the child app runs in jsdom against the live test instance |
 
 Each suite resets its own fixtures, so runs are repeatable.
@@ -33,7 +33,7 @@ test/
 | `GET /testState` | `state.devices` |
 | `GET /testDevice?deviceId=` | Current attributes of a selected device |
 | `POST /testSettings {settings: {name: {value, type}}, updated}` | `app.updateSetting` for each (a null value removes it), then optionally `updated()`. Returns the hub's modes and current mode |
-| `POST /testModeChange {mode}` | `handleModeChange()` with a simulated mode event; the hub's real mode is not changed |
+| `POST /testModeChange {mode}` | `handleModeChange()` with a simulated mode event; the hub's real mode is not changed. Returns the previous mode the app had recorded. `updated()` re-records the hub's real mode, so don't call it between simulated changes |
 
 The build also logs `SMTEST_TOKEN <token>` whenever `updated()` runs.
 
