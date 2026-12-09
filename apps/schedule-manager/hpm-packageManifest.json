@@ -1,10 +1,10 @@
 {
   "packageName": "Schedule Manager",
   "author": "Evan Callia",
-  "version": "3.7.0",
-  "releaseNotes": "- Community modification: Add native WindowShade support \n- Support for WindowShade devices \n- Support shade position comparisons and restore-after-boot/mode-change \n- Close shades when mode-restriction shutdown is enabled \n- Copy schedules or link them across compatible devices for synchronized editing \n- Show linked-group membership \n- Fix null pointer 'only run when switch is set' is set with no switch selected",
+  "version": "3.8.0",
+  "releaseNotes": "- Add 'Custom' device type to run any device command on a schedule, like Rule Machine's custom action (e.g. a vacuum scene or an alarm's setMode)\n- Device selection now accepts any device; devices without a supported type start as 'Custom'\n- Choose the command and its parameters per schedule; enum parameters show their allowed values\n- Commands and parameters are validated when saved, copied, and run\n- Restore after reboot/mode change defaults to off for custom command schedules\n- Button, lock and garage door schedules: choose the action (and button number) in a popup instead of dropdowns in the table\n- Device type change confirmation and copy 'skipped targets' messages use the app's popup instead of browser dialogs\n- Support Hubitat's dark mode in the schedule table, popups and settings text\n- Option to restore after a mode change only when coming from an unselected mode (e.g. Away -> Evening, not Evening -> Night)\n- Bug fix: copy schedule returned an empty response when the source schedule was not found",
   "minimumHEVersion": "0.0.0",
-  "dateReleased": "2026-09-17",
+  "dateReleased": "2024-11-18",
   "licenseFile": "https://raw.githubusercontent.com/evcallia/hubitat/refs/heads/main/LICENSE",
   "documentationLink": "https://github.com/evcallia/hubitat/blob/main/apps/schedule-manager/README.md",
   "communityLink": "https://community.hubitat.com/t/release-schedule-manager-app/145646",
