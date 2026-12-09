@@ -7,6 +7,9 @@
 //   POST /testReset   {devices: {id: type}} -> one default schedule per selected device; unlisted devices get the inferred type
 //   GET  /testState                         -> state.devices
 //   GET  /testDevice?deviceId=              -> current attribute values of a selected device
+//   POST /testSettings {settings: {name: {value, type}}} -> app.updateSetting for each (value null removes it);
+//                                           returns the hub's modes and current mode
+//   POST /testModeChange {mode}             -> handleModeChange() with a simulated mode event (the hub's mode is not changed)
 // The OAuth token is logged as "SMTEST_TOKEN <token>" whenever updated() runs.
 
 // @@MAPPINGS
@@ -15,6 +18,8 @@
     path("/testReset") { action: [POST: "testReset"] }
     path("/testState") { action: [GET: "testState"] }
     path("/testDevice") { action: [GET: "testDevice"] }
+    path("/testSettings") { action: [POST: "testSettings"] }
+    path("/testModeChange") { action: [POST: "testModeChange"] }
 
 // @@METHODS
 def testButton() {
@@ -53,4 +58,22 @@ def testDevice() {
     Map values = [:]
     dev.supportedAttributes.each { attr -> values[attr.name] = dev.currentValue(attr.name)?.toString() }
     render contentType: "application/json", data: JsonOutput.toJson(values)
+}
+
+def testSettings() {
+    Map wanted = request.JSON?.settings ?: [:]
+    wanted.each { name, spec ->
+        if (spec?.value == null) app.removeSetting(name.toString())
+        else app.updateSetting(name.toString(), [value: spec.value, type: spec.type.toString()])
+    }
+    if (request.JSON?.updated) updated()
+    Map current = [:]
+    wanted.keySet().each { name -> current[name] = settings[name.toString()] }
+    render contentType: "application/json", data: JsonOutput.toJson([ok: true, settings: current,
+            currentMode: location.mode?.toString(), modes: location.modes*.name])
+}
+
+def testModeChange() {
+    handleModeChange([value: request.JSON?.mode?.toString()])
+    render contentType: "application/json", data: JsonOutput.toJson([ok: true])
 }

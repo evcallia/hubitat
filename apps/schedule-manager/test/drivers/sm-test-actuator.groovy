@@ -23,6 +23,9 @@ metadata {
         command "setFanLevel", [[name: "Level*", type: "ENUM", constraints: ["low": "Low speed", "high": "High speed"]]]
         command "setPayload", [[name: "Payload*", type: "JSON_OBJECT"]]
         command "multi", [[name: "First*", type: "STRING"], [name: "Second", type: "NUMBER"], [name: "Third", type: "ENUM", constraints: ["a", "b"]]]
+        // Shared with the Virtual Switch, so a Custom schedule can be copied/linked between them.
+        // Declared without the Switch capability and without off(), so the device still starts as Custom.
+        command "on"
     }
 }
 
@@ -60,3 +63,4 @@ def setDecimal(v = null) { record("setDecimal", [v]) }
 def setFanLevel(v) { record("setFanLevel", [v]) }
 def setPayload(p) { record("setPayload", [p]) }
 def multi(a, b = null, c = null) { record("multi", [a, b, c]) }
+def on() { record("on", []) }

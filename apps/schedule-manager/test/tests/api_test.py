@@ -74,6 +74,9 @@ class Hub:
             time.sleep(0.25)
         return False
 
+    def settings(self, values, updated=False):
+        return self.call("testSettings", {"settings": values, "updated": updated})
+
     def sched(self, dev, index=0):
         return list(self.state()[dev]["schedules"])[index]
 
@@ -293,6 +296,116 @@ def suite_regression(hub, r, d):
     r.check("Switch type: desiredState off", hub.wait_attr(sw, "switch", "off"))
 
 
+def suite_mode(hub, r, d):
+    """Mode restriction with simulated mode events: the hub's real mode is never changed."""
+    a, b, sw = d["A"], d["B"], d["SW"]
+    hub.reset(d["custom_fixture"])
+    sa, sb, ssw = hub.sched(a), hub.sched(b), hub.sched(sw)
+    hub.save(a, sa, "startClean", [])
+    hub.save(b, sb, "setMode", ["Away"])
+    for dev, sid in ((a, sa), (b, sb), (sw, ssw)):
+        hub.set_time(dev, sid, "00:01")
+    hub.button("updateButton")
+    hub.button(f"restoreToggle|{a}|{sa}")  # A: restore on; B keeps the Custom default (off); Switch default on
+
+    hub.run(sw, ssw)  # Switch schedule turns it on, so turning off is observable
+    hub.wait_attr(sw, "switch", "on")
+
+    info = hub.settings({"modeBool": {"value": True, "type": "bool"}})
+    current = info["currentMode"]
+    others = [m for m in info["modes"] if m != current]
+    if not others:
+        r.check("hub has a second mode to treat as selected", False, info["modes"])
+        return
+    try:
+        # Current mode NOT selected
+        hub.settings({"mode": {"value": [others[0]], "type": "mode"},
+                      "turnOffUnselectedModesBool": {"value": True, "type": "bool"},
+                      "restoreAfterModeChangeBool": {"value": True, "type": "bool"}}, updated=True)
+        before_a, before_b = hub.calls(a), hub.calls(b)
+        hub.run(a, sa)
+        time.sleep(2)
+        r.check("unselected mode: Custom schedule does not run", hub.calls(a) == before_a)
+
+        hub.call("testModeChange", {"mode": current})  # simulated change into the unselected mode
+        hub.wait_attr(sw, "switch", "off")
+        r.check("unselected mode: Switch device turned off (existing behavior)", hub.device(sw).get("switch") == "off")
+        time.sleep(2)
+        r.check("unselected mode: Custom devices left alone", hub.calls(a) == before_a and hub.calls(b) == before_b)
+
+        # Current mode selected
+        hub.settings({"mode": {"value": [current], "type": "mode"}}, updated=True)
+        hub.run(a, sa)
+        r.check("selected mode: Custom schedule runs", hub.wait_calls(a, before_a + 1))
+        before_a = hub.calls(a)
+        hub.call("testModeChange", {"mode": current})  # simulated change into a selected mode -> restore
+        r.check("mode change restore: Custom with restore on runs", hub.wait_calls(a, before_a + 1))
+        r.check("mode change restore: Switch restored on (existing behavior)", hub.wait_attr(sw, "switch", "on"))
+        time.sleep(2)
+        r.check("mode change restore: Custom with restore off skipped", hub.calls(b) == before_b)
+
+        # A Custom device that HAS off() must still be left alone in an unselected mode
+        hub.reset({**d["custom_fixture"], sw: "Custom"})
+        ssw = hub.sched(sw)
+        hub.save(sw, ssw, "on", [])
+        hub.run(sw, ssw)
+        r.check("selected mode: switch configured as Custom turned on", hub.wait_attr(sw, "switch", "on"))
+        hub.settings({"mode": {"value": [others[0]], "type": "mode"}}, updated=True)
+        hub.call("testModeChange", {"mode": current})
+        time.sleep(3)
+        r.check("unselected mode: Custom device with off() is not turned off", hub.device(sw).get("switch") == "on")
+    finally:
+        hub.settings({"modeBool": {"value": False, "type": "bool"},
+                      "turnOffUnselectedModesBool": {"value": False, "type": "bool"},
+                      "restoreAfterModeChangeBool": {"value": False, "type": "bool"},
+                      "mode": {"value": None}}, updated=True)
+
+
+def suite_button(hub, r, d):
+    """Button type: the table opens a popup instead of inline dropdowns; saving and running are unchanged."""
+    bt = d["BTN"]
+    types = hub.reset(d["custom_fixture"]).get("devices", {})
+    r.check("virtual button starts as Button", types.get(bt) == "Button", types)
+    sid = hub.sched(bt)
+    html = hub.call("getScheduleTable")
+    r.check("table shows a popup link for the button action", f"buttonConfig|{bt}|{sid}" in html and "buttonConfigPopup(" in html)
+    r.check("table no longer has inline button dropdowns", f"buttonNumber|{bt}|{sid}" not in html and f"buttonAction|{bt}|{sid}" not in html)
+    hub.call("updateButtonConfig", {"deviceId": bt, "scheduleId": sid, "buttonAction": "push", "buttonNumber": "2"})
+    hub.run(bt, sid)
+    r.check("schedule pushes button 2", hub.wait_attr(bt, "pushed", "2"), hub.device(bt))
+    res = hub.call("updateButtonConfig", {"deviceId": bt, "scheduleId": sid, "buttonAction": "hold", "buttonNumber": "3"})
+    r.check("updateButtonConfig saves action and number", res.get("success") and
+            hub.state()[bt]["schedules"][sid]["buttonAction"] == "hold" and hub.state()[bt]["schedules"][sid]["buttonNumber"] == 3,
+            hub.state()[bt]["schedules"][sid])
+    hub.run(bt, sid)
+    r.check("saved schedule holds button 3", hub.wait_attr(bt, "held", "3"), hub.device(bt))
+    html = hub.call("getScheduleTable")
+    r.check("table shows the saved action and number", "hold<br>button 3" in html)
+
+
+def suite_lockdoor(hub, r, d):
+    """Lock and Door types: the table opens a popup instead of an inline dropdown; saving and running are unchanged."""
+    lk, dr = d["LOCK"], d["DOOR"]
+    types = hub.reset(d["custom_fixture"]).get("devices", {})
+    r.check("virtual lock starts as Lock", types.get(lk) == "Lock", types)
+    sl, sd = hub.sched(lk), hub.sched(dr)
+    html = hub.call("getScheduleTable")
+    r.check("lock and door cells open popups", f"lockAction|{lk}|{sl}" in html and f"doorAction|{dr}|{sd}" in html and
+            "actionChoicePopup(" in html)
+    r.check("table has no inline dropdowns", "<select" not in html)
+    for dev, sid, endpoint, field, value, attr, expected in (
+            (lk, sl, "updateLockAction", "lockAction", "unlock", "lock", "unlocked"),
+            (lk, sl, "updateLockAction", "lockAction", "lock", "lock", "locked"),
+            (dr, sd, "updateDoorAction", "doorAction", "open", "door", "open"),
+            (dr, sd, "updateDoorAction", "doorAction", "close", "door", "closed")):
+        hub.call(endpoint, {"deviceId": dev, "scheduleId": sid, field: value})
+        r.check(f"{field} '{value}' saved", hub.state()[dev]["schedules"][sid][field] == value)
+        hub.run(dev, sid)
+        r.check(f"schedule runs {value}()", hub.wait_attr(dev, attr, expected), hub.device(dev).get(attr))
+    hub.call("updateLockAction", {"deviceId": lk, "scheduleId": sl, "lockAction": "bogus"})
+    r.check("invalid lock action ignored", hub.state()[lk]["schedules"][sl]["lockAction"] == "lock")
+
+
 def suite_cron(hub, r, d, tz):
     dd = d["D"]
     hub.reset({**d["custom_fixture"], dd: "Custom"})
@@ -310,7 +423,7 @@ def suite_cron(hub, r, d, tz):
     expect_device(hub, r, dd, "setBrightness", "[42]", "Integer", "hub scheduler fires custom command")
 
 
-SUITES = ["selection", "meta", "validate", "save", "exec", "copy", "restore", "regression"]
+SUITES = ["selection", "meta", "validate", "save", "exec", "copy", "restore", "mode", "button", "lockdoor", "regression"]
 
 
 def main():
@@ -322,8 +435,9 @@ def main():
     cfg = json.load(open(args.config))
     hub = Hub(cfg)
     a, b, c, dd = cfg["actuators"]
-    d = {"A": a, "B": b, "C": c, "D": dd, "SW": cfg["switch"], "actuators": [a, b, c, dd]}
-    d["custom_fixture"] = {a: "Custom", b: "Custom", c: "Custom", dd: "Custom", cfg["switch"]: "Switch"}
+    d = {"A": a, "B": b, "C": c, "D": dd, "SW": cfg["switch"], "BTN": cfg["button"], "LOCK": cfg["lock"], "DOOR": cfg["door"], "actuators": [a, b, c, dd]}
+    # The virtual garage door also has PushableButton, so it would be inferred as Button: pin it to Door
+    d["custom_fixture"] = {a: "Custom", b: "Custom", c: "Custom", dd: "Custom", cfg["switch"]: "Switch", cfg["door"]: "Door"}
 
     selected = args.only.split(",") if args.only else SUITES + (["cron"] if args.cron else [])
     r = Results()

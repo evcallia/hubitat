@@ -69,3 +69,6 @@ without a login.
   escaped.
 - Input type `capability.*` lists every device. Changing an existing input's capability type (e.g. a capability list
   to `capability.*`) keeps the devices users already selected; verified with the upgrade test.
+- Hubitat's dark mode sets `data-hubitat-theme="dark"` on `<html>` (theme can be forced with `?theme=dark` in the URL).
+  Schedule Manager's colors are CSS variables (`--sm-*`) defined in `loadThemeCSS()` with light and dark values; use
+  them instead of hard-coded colors in new table cells, popups and inline styles.

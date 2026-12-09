@@ -6,8 +6,8 @@ the same code paths as the UI, and a test driver records exactly what each comma
 
 | Suite | What it covers |
 |---|---|
-| `tests/api_test.py` | Command metadata, validation, saving, the table, running commands (argument types as received by the driver), copy/link, restore, Switch regression, and optionally a real scheduled run (`--cron`) |
-| `tests/ui_popup_test.js` | The custom command popup: the real page script from the child app runs in jsdom against the live test instance |
+| `tests/api_test.py` | Command metadata, validation, saving, the table, running commands (argument types as received by the driver), copy/link, restore, mode restrictions (simulated mode events; the hub's mode is never changed), Button/Lock/Door popups, Switch regression, and optionally a real scheduled run (`--cron`) |
+| `tests/ui_popup_test.js` | The custom command, button action, lock/door action, type-change confirmation and copy "skipped targets" popups: the real page script from the child app runs in jsdom against the live test instance |
 
 Each suite resets its own fixtures, so runs are repeatable.
 
@@ -32,18 +32,22 @@ test/
 | `POST /testReset {devices: {id: type}}` | Gives every selected device one default schedule. Listed devices get the given type; the rest get the type the app infers for a newly selected device |
 | `GET /testState` | `state.devices` |
 | `GET /testDevice?deviceId=` | Current attributes of a selected device |
+| `POST /testSettings {settings: {name: {value, type}}, updated}` | `app.updateSetting` for each (a null value removes it), then optionally `updated()`. Returns the hub's modes and current mode |
+| `POST /testModeChange {mode}` | `handleModeChange()` with a simulated mode event; the hub's real mode is not changed |
 
 The build also logs `SMTEST_TOKEN <token>` whenever `updated()` runs.
 
 ## One-time setup
 
 1. **Test driver:** install `drivers/sm-test-actuator.groovy` as driver code.
-2. **Devices:** create four devices with the **SM Test Actuator** driver (A, B, C, D) and one **Virtual Switch**.
-   The test driver deliberately has no supported type (no Switch, Lock, etc.), so it starts as Custom.
+2. **Devices:** create four devices with the **SM Test Actuator** driver (A, B, C, D), one **Virtual Switch**, one
+   **Virtual Button**, one **Virtual Lock** and one **Virtual Garage Door Controller**.
+   The test driver deliberately has no supported type (no Switch, Lock, etc.), so it starts as Custom. It declares
+   `on()` (but not `off()` or the Switch capability) so a Custom schedule can be linked between it and the switch.
 3. **Test build:** `python3 harness/build_test_app.py`, then install `build/schedule-manager-child-test.groovy`
    as **new** app code and enable OAuth on it. The build is renamed into the `evcallia.smtest` namespace and needs
    no parent app. The script refuses `evcallia` and `evcallia-dev`.
-4. **Instance:** create an instance of *Schedule Manager (Child App) TEST*, give it a name, select all five
+4. **Instance:** create an instance of *Schedule Manager (Child App) TEST*, give it a name, select all eight
    devices under **Select Devices**, and click **Done**.
 5. **Config:** copy `config.example.json` to `config.json` and fill in the hub URL, the instance's app id,
    the device ids, and the token. Find the token by searching the instance's logs for `SMTEST_TOKEN`.
@@ -64,6 +68,8 @@ Rebuild (`python3 harness/build_test_app.py`), update the test app code with the
 Changes to the popup JS are picked up by `ui_popup_test.js` straight from the source, but server-side changes need
 the redeploy. If `build_test_app.py` reports a missing match, the child app's structure changed; update the
 replacements in the script.
+
+jsdom doesn't implement `innerText`; the page sets labels with it, so read `textContent || innerText` in UI assertions.
 
 When adding a feature, add fixtures to `testReset` callers and a suite to `api_test.py`. If the feature needs a
 new parameter shape or command, add it to the test driver.
@@ -87,4 +93,4 @@ python3 harness/build_test_app.py --name "UPGRADE TEST" --out build/upgrade-new.
 
 ## Teardown
 
-Delete the test instance, the five devices, the test app code and the test driver.
+Delete the test instance, the eight devices, the test app code and the test driver.

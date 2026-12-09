@@ -93,6 +93,9 @@
  *                       - Commands and parameters are validated when saved, copied, and run
  *                       - Restore after reboot/mode change defaults to off for custom command schedules
  *                     - Fix copy schedule error response being empty when the source schedule is not found
+ *                     - Button, lock and garage door schedules: choose the action (and button number) in a popup instead of dropdowns in the table
+ *                     - Device type change confirmation and copy "skipped targets" messages use the app's popup instead of browser dialogs
+ *                     - Support Hubitat's dark mode in the schedule table, popups and settings text
  */
 
 import groovy.json.JsonOutput
@@ -1105,6 +1108,66 @@ def copyScheduleToDevices() {
     render contentType: "application/json", data: JsonOutput.toJson([success: true, copied: copiedCount, linked: link && sourceSchedule.linkGroup != null, skipped: skippedTargets])
 }
 
+//****  Theme colors  ****//
+// Light values by default; Hubitat's dark theme sets data-hubitat-theme="dark" on <html> and defines
+// its own palette variables (--surface-card, --text-color, ...), which the dark values reuse.
+String loadThemeCSS() {
+    return """
+        <style>
+            :root {
+                --sm-surface: #FFFFFF;
+                --sm-header-bg: #F5F5F5;
+                --sm-text: rgba(0, 0, 0, 0.87);
+                --sm-text-strong: #212121;
+                --sm-text-muted: #424242;
+                --sm-label: #616161;
+                --sm-help: #757575;
+                --sm-error: #C62828;
+                --sm-border: #E0E0E0;
+                --sm-border-light: #EEEEEE;
+                --sm-unchecked: black;
+                --sm-level: MediumBlue;
+                --sm-purple: purple;
+                --sm-badge-text: #0D47A1;
+                --sm-badge-active-text: #1B5E20;
+                --sm-badge-secondary-text: #004D40;
+                --sm-link-badge-bg: #E3F2FD;
+                --sm-link-badge-hover: #BBDEFB;
+                --sm-link-badge-border: #90CAF9;
+                --sm-popup-bg: #FFFFFF;
+                --sm-input-bg: #FFFFFF;
+                --sm-btn-secondary-bg: #E0E0E0;
+                --sm-btn-secondary-text: #424242;
+            }
+            :root[data-hubitat-theme="dark"] {
+                --sm-surface: var(--surface-card, #1e1e1e);
+                --sm-header-bg: var(--hubitat-light-gray-2, #262626);
+                --sm-text: var(--text-color, rgba(255, 255, 255, 0.87));
+                --sm-text-strong: var(--text-color, rgba(255, 255, 255, 0.87));
+                --sm-text-muted: var(--hubitat-neutral-80, #c9c9ce);
+                --sm-label: var(--text-color-secondary, rgba(255, 255, 255, 0.6));
+                --sm-help: var(--text-color-secondary, rgba(255, 255, 255, 0.6));
+                --sm-error: var(--hubitat-warning-red, #ffb4ab);
+                --sm-border: var(--hubitat-table-border-color, #404040);
+                --sm-border-light: var(--hubitat-table-border-color, #404040);
+                --sm-unchecked: var(--text-color-secondary, rgba(255, 255, 255, 0.6));
+                --sm-level: #90CAF9;
+                --sm-purple: #CE93D8;
+                --sm-badge-text: #90CAF9;
+                --sm-badge-active-text: #A5D6A7;
+                --sm-badge-secondary-text: #80CBC4;
+                --sm-link-badge-bg: var(--hubitat-light-blue, #203b46);
+                --sm-link-badge-hover: #2c5062;
+                --sm-link-badge-border: #4b7a99;
+                --sm-popup-bg: var(--surface-overlay, #262626);
+                --sm-input-bg: var(--surface-ground, #121212);
+                --sm-btn-secondary-bg: var(--hubitat-neutral-15, #393941);
+                --sm-btn-secondary-text: var(--text-color, rgba(255, 255, 255, 0.87));
+            }
+        </style>
+    """
+}
+
 //****  JS for Table  ****//
 String loadCSS() {
     return """
@@ -1112,23 +1175,25 @@ String loadCSS() {
             .mdl-data-table {
                 width: 100%;
                 border-collapse: collapse;
-                border: 1px solid #E0E0E0;
+                border: 1px solid var(--sm-border);
+                background-color: var(--sm-surface);
+                color: var(--sm-text);
                 box-shadow: 0 2px 5px rgba(0,0,0,0.1);
                 border-radius: 4px;
                 overflow: hidden;
                 margin-bottom: 20px;
             }
             .mdl-data-table thead {
-                background-color: #F5F5F5;
+                background-color: var(--sm-header-bg);
             }
             .mdl-data-table th {
                 font-size: 14px !important;
                 font-weight: 500;
-                color: #424242;
+                color: var(--sm-text-muted);
                 padding: 8px !important;
                 text-align: center;
-                border-bottom: 2px solid #E0E0E0;
-                border-right: 1px solid #E0E0E0;
+                border-bottom: 2px solid var(--sm-border);
+                border-right: 1px solid var(--sm-border);
             }
             th.prominent-border-right,
             td.prominent-border-right {
@@ -1141,8 +1206,9 @@ String loadCSS() {
                 font-size: 14px !important;
                 padding: 6px 4px !important;
                 text-align: center;
-                border-bottom: 1px solid #EEEEEE;
-                border-right: 1px solid #EEEEEE;
+                color: var(--sm-text);
+                border-bottom: 1px solid var(--sm-border-light);
+                border-right: 1px solid var(--sm-border-light);
             }
             td.no-group-highlight {
                 background-color: inherit !important;
@@ -1181,18 +1247,18 @@ String loadCSS() {
                 border-radius: 12px;
                 font-size: 11px;
                 font-weight: 600;
-                color: #0D47A1;
+                color: var(--sm-badge-text);
                 background-color: rgba(13, 71, 161, 0.15);
                 text-transform: uppercase;
                 letter-spacing: 0.5px;
             }
             .schedule-badge-active {
-                color: #1B5E20;
+                color: var(--sm-badge-active-text);
                 background-color: rgba(76, 175, 80, 0.25);
             }
             .schedule-badge-secondary {
-                color: #004D40;
-                background-color: rgba(0, 77, 64, 0.18);
+                color: var(--sm-badge-secondary-text);
+                background-color: rgba(0, 150, 136, 0.18);
             }
             .schedule-run-indicator {
                 display: inline-flex;
@@ -1202,7 +1268,7 @@ String loadCSS() {
                 border-radius: 10px;
                 font-size: 10px;
                 font-weight: 600;
-                color: #1B5E20;
+                color: var(--sm-badge-active-text);
                 background-color: rgba(76, 175, 80, 0.2);
                 text-transform: uppercase;
                 letter-spacing: 0.4px;
@@ -1217,10 +1283,10 @@ String loadCSS() {
                 min-width: 24px;
                 height: 24px;
                 padding: 0 6px;
-                border: 1px solid #90CAF9;
+                border: 1px solid var(--sm-link-badge-border);
                 border-radius: 12px;
-                color: #0D47A1;
-                background-color: #E3F2FD;
+                color: var(--sm-badge-text);
+                background-color: var(--sm-link-badge-bg);
                 font-size: 12px;
                 font-weight: 700;
                 line-height: 1;
@@ -1228,7 +1294,7 @@ String loadCSS() {
                 vertical-align: middle;
             }
             .link-group-badge:hover {
-                background-color: #BBDEFB;
+                background-color: var(--sm-link-badge-hover);
             }
             .link-controls {
                 display: inline-flex;
@@ -1261,7 +1327,8 @@ String loadCSS() {
                 z-index: 1000;
             }
             .popup-container {
-                background-color: #FFFFFF;
+                background-color: var(--sm-popup-bg);
+                color: var(--sm-text);
                 border-radius: 8px;
                 box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
                 padding: 20px;
@@ -1272,10 +1339,10 @@ String loadCSS() {
             .popup-title {
                 font-size: 18px;
                 font-weight: 500;
-                color: #212121;
+                color: var(--sm-text-strong);
                 margin-bottom: 15px;
                 padding-bottom: 10px;
-                border-bottom: 1px solid #EEEEEE;
+                border-bottom: 1px solid var(--sm-border-light);
             }
             .popup-content {
                 margin-bottom: 20px;
@@ -1299,8 +1366,8 @@ String loadCSS() {
                 color: white;
             }
             .popup-btn-secondary {
-                background-color: #E0E0E0;
-                color: #424242;
+                background-color: var(--sm-btn-secondary-bg);
+                color: var(--sm-btn-secondary-text);
             }
             .popup-close {
                 position: absolute;
@@ -1314,14 +1381,16 @@ String loadCSS() {
                 width: 100%;
                 padding: 10px;
                 border-radius: 4px;
-                border: 1px solid #E0E0E0;
+                border: 1px solid var(--sm-border);
+                background-color: var(--sm-input-bg);
+                color: var(--sm-text);
                 font-size: 14px;
                 margin-bottom: 10px;
             }
             .popup-label {
                 display: block;
                 font-size: 14px;
-                color: #616161;
+                color: var(--sm-label);
                 margin-bottom: 5px;
             }
         </style>
@@ -1339,7 +1408,7 @@ String loadScript() {
             });
 
             // Popup system
-            function showPopup(title, content, submitCallback) {
+            function showPopup(title, content, submitCallback, submitLabel) {
                 // Create popup elements
                 const overlay = document.createElement('div');
                 overlay.className = 'popup-overlay';
@@ -1373,7 +1442,7 @@ String loadScript() {
                 if (submitCallback) {
                     const submitBtn = document.createElement('button');
                     submitBtn.className = 'popup-btn popup-btn-primary';
-                    submitBtn.innerText = 'Submit';
+                    submitBtn.innerText = submitLabel || 'Submit';
                     submitBtn.onclick = function() {
                         submitCallback(overlay);
                     };
@@ -1409,6 +1478,14 @@ String loadScript() {
                 });
             }
 
+            // Confirmation for a Hubitat button: clicks the button only if the user continues
+            function confirmButtonClick(buttonEl, title, message) {
+                showPopup(title, '<p>' + escapeHtml(message) + '</p>', () => {
+                    hidePopup();
+                    buttonClick(buttonEl);
+                }, 'Continue');
+            }
+
             function escapeHtml(value) {
                 const element = document.createElement('div');
                 element.textContent = value == null ? '' : String(value);
@@ -1431,19 +1508,19 @@ String loadScript() {
                     })
                     .then(result => {
                         const members = Array.isArray(result.members) ? result.members : [];
-                        let content = '<p style="font-size:13px;color:#616161;margin:0 0 12px">Schedules in this group stay synchronized.</p>';
+                        let content = '<p style="font-size:13px;color:var(--sm-label, #616161);margin:0 0 12px">Schedules in this group stay synchronized.</p>';
 
                         if (members.length === 0) {
-                            content += '<p style="font-size:13px;color:#757575">No linked schedules were found.</p>';
+                            content += '<p style="font-size:13px;color:var(--sm-help, #757575)">No linked schedules were found.</p>';
                         } else {
-                            content += '<div style="border:1px solid #E0E0E0;border-radius:4px;overflow:hidden">';
+                            content += '<div style="border:1px solid var(--sm-border, #E0E0E0);border-radius:4px;overflow:hidden">';
                             members.forEach((member, index) => {
-                                const background = member.current ? 'background:#E3F2FD;' : '';
-                                const border = index > 0 ? 'border-top:1px solid #EEEEEE;' : '';
-                                const currentLabel = member.current ? ' <span style="font-size:11px;color:#1565C0">(this schedule)</span>' : '';
+                                const background = member.current ? 'background:var(--sm-link-badge-bg, #E3F2FD);' : '';
+                                const border = index > 0 ? 'border-top:1px solid var(--sm-border-light, #EEEEEE);' : '';
+                                const currentLabel = member.current ? ' <span style="font-size:11px;color:var(--sm-badge-text, #1565C0)">(this schedule)</span>' : '';
                                 content += '<div style="display:flex;justify-content:space-between;gap:16px;padding:9px 10px;' + background + border + '">' +
                                     '<span style="text-align:left;font-weight:' + (member.current ? '600' : '400') + '">' + escapeHtml(member.device) + currentLabel + '</span>' +
-                                    '<span style="text-align:right;color:#616161;white-space:nowrap">' + escapeHtml(member.time) + '</span>' +
+                                    '<span style="text-align:right;color:var(--sm-label, #616161);white-space:nowrap">' + escapeHtml(member.time) + '</span>' +
                                     '</div>';
                             });
                             content += '</div>';
@@ -1453,7 +1530,7 @@ String loadScript() {
                     })
                     .catch(error => {
                         console.error('Error fetching linked schedule group:', error);
-                        showPopup('Linked Schedule Group ' + groupLabel, '<p style="color:#C62828">Unable to load linked schedules.</p>', null);
+                        showPopup('Linked Schedule Group ' + groupLabel, '<p style="color:var(--sm-error, #C62828)">Unable to load linked schedules.</p>', null);
                     });
             }
 
@@ -1488,7 +1565,7 @@ String loadScript() {
                 const content = `
                     <label class="popup-label">Enter Desired Time</label>
                     <input type="time" class="popup-input" id="timeInput" value="\${currentValue || ''}">
-                    <p style="font-size:12px;color:#757575;margin-top:5px;">Applies to all checked days for this device.</p>
+                    <p style="font-size:12px;color:var(--sm-help, #757575);margin-top:5px;">Applies to all checked days for this device.</p>
                 `;
 
                 showPopup("Set Schedule Time", content, (popup) => {
@@ -1526,7 +1603,7 @@ String loadScript() {
                 const content = `
                     <label class="popup-label">Enter +/- Offset time (in minutes)</label>
                     <input type="number" class="popup-input" id="offsetInput" value="\${currentValue || '0'}">
-                    <p style="font-size:12px;color:#757575;margin-top:5px;">Examples: 30, -30, or -90. Applied to Sunrise/Sunset or Hub Variable time.</p>
+                    <p style="font-size:12px;color:var(--sm-help, #757575);margin-top:5px;">Examples: 30, -30, or -90. Applied to Sunrise/Sunset or Hub Variable time.</p>
                 `;
 
                 showPopup("Set Time Offset", content, (popup) => {
@@ -1581,7 +1658,7 @@ String loadScript() {
                 const content = `
                     <label class="popup-label">Enter \${valueName} (0-100)</label>
                     <input type="number" class="popup-input" id="levelInput" value="\${currentValue || '100'}" min="0" max="100">
-                    <p style="font-size:12px;color:#757575;margin-top:5px;">\${helpText}</p>
+                    <p style="font-size:12px;color:var(--sm-help, #757575);margin-top:5px;">\${helpText}</p>
                 `;
 
                 showPopup("Set " + valueName, content, (popup) => {
@@ -1635,7 +1712,7 @@ String loadScript() {
                     }
 
                     optionsHtml += '</select>';
-                    optionsHtml += '<p style="font-size:12px;color:#757575;margin-top:5px;">Select a Hub Variable to use as the schedule time.</p>';
+                    optionsHtml += '<p style="font-size:12px;color:var(--sm-help, #757575);margin-top:5px;">Select a Hub Variable to use as the schedule time.</p>';
 
                     showPopup("Select Hub Variable", optionsHtml, (popup) => {
                         const input = popup.querySelector('#variableSelect');
@@ -1678,7 +1755,7 @@ String loadScript() {
                         const entries = Object.entries(targetDevices);
                         let content;
                         if (entries.length === 0) {
-                            content = '<p style="font-size:13px;color:#757575;">No other devices of the same type are available to copy this schedule to.</p>';
+                            content = '<p style="font-size:13px;color:var(--sm-help, #757575);">No other devices of the same type are available to copy this schedule to.</p>';
                         } else {
                             content = '<label class="popup-label">Copy this schedule to:</label>';
                             content += '<div style="max-height:220px;overflow-y:auto;text-align:left;margin-top:8px;">';
@@ -1686,8 +1763,8 @@ String loadScript() {
                                 content += '<div style="padding:4px 0"><label style="cursor:pointer"><input type="checkbox" class="copyTargetCheckbox" value="' + id + '" style="margin-right:8px">' + label + '</label></div>';
                             });
                             content += '</div>';
-                            content += '<div style="margin-top:10px;padding-top:10px;border-top:1px solid #E0E0E0"><label style="cursor:pointer;font-weight:500"><input type="checkbox" id="keepInSyncCheckbox" style="margin-right:8px">Keep these in sync</label></div>';
-                            content += '<p style="font-size:12px;color:#757575;margin-top:5px;">Unchecked: creates an independent one-time copy on each device you check.<br>Checked: links this schedule with the devices you check - editing the time, days, or desired value on any one of them will automatically update all the others. You still need to click Done/Update to save.</p>';
+                            content += '<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--sm-border, #E0E0E0)"><label style="cursor:pointer;font-weight:500"><input type="checkbox" id="keepInSyncCheckbox" style="margin-right:8px">Keep these in sync</label></div>';
+                            content += '<p style="font-size:12px;color:var(--sm-help, #757575);margin-top:5px;">Unchecked: creates an independent one-time copy on each device you check.<br>Checked: links this schedule with the devices you check - editing the time, days, or desired value on any one of them will automatically update all the others. You still need to click Done/Update to save.</p>';
                         }
 
                         showPopup("Copy Schedule To Other Devices", content, (popup) => {
@@ -1707,8 +1784,8 @@ String loadScript() {
                                     if (xhr.readyState === 4 && xhr.status === 200) {
                                         const result = JSON.parse(xhr.responseText);
                                         if (Array.isArray(result.skipped) && result.skipped.length > 0) {
-                                            const details = result.skipped.map(entry => '- ' + entry.device + ': ' + entry.reason).join('\\n');
-                                            window.alert('Some targets were skipped:\\n' + details);
+                                            const details = result.skipped.map(entry => '<li>' + escapeHtml(entry.device) + ': ' + escapeHtml(entry.reason) + '</li>').join('');
+                                            showPopup('Some targets were skipped', '<ul style="text-align:left;margin:0;padding-left:20px">' + details + '</ul>', null);
                                         }
                                         refreshScheduleTable();
                                     }
@@ -1723,43 +1800,69 @@ String loadScript() {
                     });
             }
 
-            // Button number change
-            function buttonNumberChange(deviceId, scheduleId, value) {
-                var xhr = new XMLHttpRequest();
-                xhr.open('POST', '/apps/api/${app.id}/updateButtonConfig?access_token=${state.accessToken}', true);
-                xhr.setRequestHeader('Content-Type', 'application/json');
-                var data = JSON.stringify({
-                    deviceId: deviceId,
-                    scheduleId: scheduleId,
-                    buttonNumber: value
+            // Button action + number popup
+            function buttonConfigPopup(deviceId, scheduleId, currentAction, currentNumber, actionList, buttonCount) {
+                const actions = actionList ? actionList.split(',') : [];
+                if (actions.length === 0) {
+                    showPopup('Button', '<p style="color:var(--sm-error, #C62828)">This device has no push, hold, doubleTap or release commands.</p>', null);
+                    return;
+                }
+                let content = '<label class="popup-label">Action</label><select class="popup-input" id="buttonActionSelect">';
+                actions.forEach(a => {
+                    content += '<option value="' + escapeAttr(a) + '"' + (a === currentAction ? ' selected' : '') + '>' + escapeHtml(a) + '</option>';
                 });
-                xhr.send(data);
+                content += '</select><label class="popup-label" style="margin-top:10px;display:block">Button number</label><select class="popup-input" id="buttonNumberSelect">';
+                for (let n = 1; n <= buttonCount; n++) {
+                    content += '<option value="' + n + '"' + (n === Number(currentNumber) ? ' selected' : '') + '>button ' + n + '</option>';
+                }
+                content += '</select>';
+
+                showPopup('Button Action', content, (popup) => {
+                    var xhr = new XMLHttpRequest();
+                    xhr.open('POST', '/apps/api/${app.id}/updateButtonConfig?access_token=${state.accessToken}', true);
+                    xhr.setRequestHeader('Content-Type', 'application/json');
+                    var data = JSON.stringify({
+                        deviceId: deviceId,
+                        scheduleId: scheduleId,
+                        buttonAction: popup.querySelector('#buttonActionSelect').value,
+                        buttonNumber: popup.querySelector('#buttonNumberSelect').value
+                    });
+                    xhr.onreadystatechange = function() {
+                        if (xhr.readyState === 4 && xhr.status === 200) {
+                            refreshScheduleTable();
+                        }
+                    };
+                    xhr.send(data);
+                    hidePopup();
+                });
             }
 
-            // Button action change
-            function buttonActionChange(deviceId, scheduleId, value) {
-                var xhr = new XMLHttpRequest();
-                xhr.open('POST', '/apps/api/${app.id}/updateButtonConfig?access_token=${state.accessToken}', true);
-                xhr.setRequestHeader('Content-Type', 'application/json');
-                var data = JSON.stringify({
-                    deviceId: deviceId,
-                    scheduleId: scheduleId,
-                    buttonAction: value
+            // Lock / garage door action popup
+            const ACTION_CHOICES = {
+                lock: { title: 'Lock Action', endpoint: 'updateLockAction', field: 'lockAction', options: ['lock', 'unlock'] },
+                door: { title: 'Door Action', endpoint: 'updateDoorAction', field: 'doorAction', options: ['open', 'close'] }
+            };
+            function actionChoicePopup(deviceId, scheduleId, kind, currentValue) {
+                const choice = ACTION_CHOICES[kind];
+                let content = '<label class="popup-label">Action</label><select class="popup-input" id="actionChoiceSelect">';
+                choice.options.forEach(o => {
+                    content += '<option value="' + o + '"' + (o === currentValue ? ' selected' : '') + '>' + o + '</option>';
                 });
-                xhr.send(data);
-            }
-
-            // Lock action change
-            function lockActionChange(deviceId, scheduleId, value) {
-                var xhr = new XMLHttpRequest();
-                xhr.open('POST', '/apps/api/${app.id}/updateLockAction?access_token=${state.accessToken}', true);
-                xhr.setRequestHeader('Content-Type', 'application/json');
-                var data = JSON.stringify({
-                    deviceId: deviceId,
-                    scheduleId: scheduleId,
-                    lockAction: value
+                content += '</select>';
+                showPopup(choice.title, content, (popup) => {
+                    var xhr = new XMLHttpRequest();
+                    xhr.open('POST', '/apps/api/${app.id}/' + choice.endpoint + '?access_token=${state.accessToken}', true);
+                    xhr.setRequestHeader('Content-Type', 'application/json');
+                    var data = { deviceId: deviceId, scheduleId: scheduleId };
+                    data[choice.field] = popup.querySelector('#actionChoiceSelect').value;
+                    xhr.onreadystatechange = function() {
+                        if (xhr.readyState === 4 && xhr.status === 200) {
+                            refreshScheduleTable();
+                        }
+                    };
+                    xhr.send(JSON.stringify(data));
+                    hidePopup();
                 });
-                xhr.send(data);
             }
 
             // Custom command popup: pick any device command and fill in its parameters
@@ -1775,7 +1878,7 @@ String loadScript() {
                     })
                     .then(result => {
                         if (!result.success) {
-                            showPopup('Custom Command', '<p style="color:#C62828">' + escapeHtml(result.error || 'Unable to load commands.') + '</p>', null);
+                            showPopup('Custom Command', '<p style="color:var(--sm-error, #C62828)">' + escapeHtml(result.error || 'Unable to load commands.') + '</p>', null);
                             return;
                         }
 
@@ -1792,7 +1895,7 @@ String loadScript() {
                         });
                         content += '</select>';
                         content += '<div id="customCommandParams" style="text-align:left"></div>';
-                        content += '<p id="customCommandError" style="color:#C62828;font-size:13px;margin-top:8px;display:none"></p>';
+                        content += '<p id="customCommandError" style="color:var(--sm-error, #C62828);font-size:13px;margin-top:8px;display:none"></p>';
 
                         const popup = showPopup('Custom Command for ' + (result.device || 'Device'), content, (popupEl) => {
                             const select = popupEl.querySelector('#customCommandSelect');
@@ -1834,13 +1937,13 @@ String loadScript() {
                             const params = command && Array.isArray(command.params) ? command.params : [];
                             let html = '';
                             if (command && params.length === 0) {
-                                html = '<p style="font-size:12px;color:#757575;margin-top:8px">This command has no parameters.</p>';
+                                html = '<p style="font-size:12px;color:var(--sm-help, #757575);margin-top:8px">This command has no parameters.</p>';
                             }
                             params.forEach((param, index) => {
                                 const value = useCurrentArgs && index < currentArgs.length && currentArgs[index] != null ? String(currentArgs[index]) : '';
-                                const requiredMark = param.required ? ' <span style="color:#C62828">*</span>' : '';
+                                const requiredMark = param.required ? ' <span style="color:var(--sm-error, #C62828)">*</span>' : '';
                                 html += '<label class="popup-label" style="margin-top:10px">' + escapeHtml(param.name) + requiredMark +
-                                    ' <span style="font-weight:normal;color:#757575;font-size:12px">(' + escapeHtml(String(param.type).toLowerCase()) + ')</span></label>';
+                                    ' <span style="font-weight:normal;color:var(--sm-help, #757575);font-size:12px">(' + escapeHtml(String(param.type).toLowerCase()) + ')</span></label>';
                                 if (param.type === 'ENUM' && Array.isArray(param.options) && param.options.length > 0) {
                                     html += '<select class="popup-input customCommandArg" data-index="' + index + '">';
                                     html += '<option value=""' + (value === '' ? ' selected' : '') + '>' + (param.required ? 'Select a value' : 'None') + '</option>';
@@ -1857,7 +1960,7 @@ String loadScript() {
                                     html += '<input type="text" class="popup-input customCommandArg" data-index="' + index + '" value="' + escapeAttr(value) + '">';
                                 }
                                 if (param.description) {
-                                    html += '<p style="font-size:12px;color:#757575;margin-top:3px">' + escapeHtml(param.description) + '</p>';
+                                    html += '<p style="font-size:12px;color:var(--sm-help, #757575);margin-top:3px">' + escapeHtml(param.description) + '</p>';
                                 }
                             });
                             container.innerHTML = html;
@@ -1869,22 +1972,10 @@ String loadScript() {
                     })
                     .catch(error => {
                         console.error('Error fetching custom commands:', error);
-                        showPopup('Custom Command', '<p style="color:#C62828">Unable to load commands.</p>', null);
+                        showPopup('Custom Command', '<p style="color:var(--sm-error, #C62828)">Unable to load commands.</p>', null);
                     });
             }
 
-            // Door action change (garage door/gate)
-            function doorActionChange(deviceId, scheduleId, value) {
-                var xhr = new XMLHttpRequest();
-                xhr.open('POST', '/apps/api/${app.id}/updateDoorAction?access_token=${state.accessToken}', true);
-                xhr.setRequestHeader('Content-Type', 'application/json');
-                var data = JSON.stringify({
-                    deviceId: deviceId,
-                    scheduleId: scheduleId,
-                    doorAction: value
-                });
-                xhr.send(data);
-            }
         </script>
     """
 }
@@ -2567,15 +2658,15 @@ String renderScheduleTableMarkup() {
                 if (schedule.variableTime) {
                     def variableValue = getValueForHubVariable(schedule.variableTime)
                     if (variableValue == null) {
-                        startTime = buttonLink("selectVariableStartTime|$deviceAndScheduleId", "Select Variable", "MediumBlue")
+                        startTime = buttonLink("selectVariableStartTime|$deviceAndScheduleId", "Select Variable", "var(--sm-level, MediumBlue)")
                     } else {
-                        startTime = buttonLink("selectVariableStartTime|$deviceAndScheduleId", formatHubVariableNameWithTime(schedule.variableTime, schedule.startTime), "MediumBlue")
+                        startTime = buttonLink("selectVariableStartTime|$deviceAndScheduleId", formatHubVariableNameWithTime(schedule.variableTime, schedule.startTime), "var(--sm-level, MediumBlue)")
                     }
                 } else {
-                    startTime = buttonLink("selectVariableStartTime|$deviceAndScheduleId", "Select<br>Variable", "MediumBlue")
+                    startTime = buttonLink("selectVariableStartTime|$deviceAndScheduleId", "Select<br>Variable", "var(--sm-level, MediumBlue)")
                 }
             } else {
-                startTime = buttonLink("editStartTime|$deviceAndScheduleId", thisStartTime, "MediumBlue", "15px", formatTimeAmPm(thisStartTime))
+                startTime = buttonLink("editStartTime|$deviceAndScheduleId", thisStartTime, "var(--sm-level, MediumBlue)", "15px", formatTimeAmPm(thisStartTime))
             }
 
             if (hasSecondaryRow) {
@@ -2584,22 +2675,22 @@ String renderScheduleTableMarkup() {
                 startTime = "<div class='schedule-time-wrapper'><span class='${primaryBadgeClass}'>Time 1</span>${primaryIndicator}${startTime}</div>"
             }
 
-            String sunCheckBoxT = (schedule.sun) ? buttonLink("sunUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "green", "23px") : buttonLink("sunChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "black", "23px")
-            String monCheckBoxT = (schedule.mon) ? buttonLink("monUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "green", "23px") : buttonLink("monChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "black", "23px")
-            String tueCheckBoxT = (schedule.tue) ? buttonLink("tueUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "green", "23px") : buttonLink("tueChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "black", "23px")
-            String wedCheckBoxT = (schedule.wed) ? buttonLink("wedUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "green", "23px") : buttonLink("wedChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "black", "23px")
-            String thuCheckBoxT = (schedule.thu) ? buttonLink("thuUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "green", "23px") : buttonLink("thuChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "black", "23px")
-            String friCheckBoxT = (schedule.fri) ? buttonLink("friUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "green", "23px") : buttonLink("friChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "black", "23px")
-            String satCheckBoxT = (schedule.sat) ? buttonLink("satUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "green", "23px") : buttonLink("satChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "black", "23px")
+            String sunCheckBoxT = (schedule.sun) ? buttonLink("sunUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "green", "23px") : buttonLink("sunChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "var(--sm-unchecked, black)", "23px")
+            String monCheckBoxT = (schedule.mon) ? buttonLink("monUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "green", "23px") : buttonLink("monChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "var(--sm-unchecked, black)", "23px")
+            String tueCheckBoxT = (schedule.tue) ? buttonLink("tueUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "green", "23px") : buttonLink("tueChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "var(--sm-unchecked, black)", "23px")
+            String wedCheckBoxT = (schedule.wed) ? buttonLink("wedUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "green", "23px") : buttonLink("wedChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "var(--sm-unchecked, black)", "23px")
+            String thuCheckBoxT = (schedule.thu) ? buttonLink("thuUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "green", "23px") : buttonLink("thuChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "var(--sm-unchecked, black)", "23px")
+            String friCheckBoxT = (schedule.fri) ? buttonLink("friUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "green", "23px") : buttonLink("friChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "var(--sm-unchecked, black)", "23px")
+            String satCheckBoxT = (schedule.sat) ? buttonLink("satUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "green", "23px") : buttonLink("satChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "var(--sm-unchecked, black)", "23px")
             String pauseCheckBoxT = (schedule.pause) ? buttonLink("pauseUnChecked|$deviceAndScheduleId", "<iconify-icon icon=ic:sharp-pause-circle-filled></iconify-icon>", "red", "23px") : buttonLink("pauseChecked|$deviceAndScheduleId", "<iconify-icon icon=ic:baseline-play-circle></iconify-icon>", "green", "23px")
-            String useVariableTimeCheckBoxT = (schedule.useVariableTime) ? buttonLink("useVariableTimeUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "purple", "23px") : buttonLink("useVariableTimeChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "black", "23px")
-            String sunTimeCheckBoxT = (schedule.sunTime) ? buttonLink("sunTimeUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "purple", "23px") : buttonLink("sunTimeChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "black", "23px")
+            String useVariableTimeCheckBoxT = (schedule.useVariableTime) ? buttonLink("useVariableTimeUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "var(--sm-purple, purple)", "23px") : buttonLink("useVariableTimeChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "var(--sm-unchecked, black)", "23px")
+            String sunTimeCheckBoxT = (schedule.sunTime) ? buttonLink("sunTimeUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "var(--sm-purple, purple)", "23px") : buttonLink("sunTimeChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "var(--sm-unchecked, black)", "23px")
             String sunsetCheckBoxT = (schedule.sunset) ? buttonLink("sunsetUnChecked|$deviceAndScheduleId", "<iconify-icon icon=ph:moon-stars-duotone></iconify-icon>", "DodgerBlue", "23px") : buttonLink("sunsetChecked|$deviceAndScheduleId", "<iconify-icon icon='ph:sun-duotone'></iconify-icon>", "orange", "23px")
-            String offset = buttonLink("newOffset|$deviceAndScheduleId", thisOffsetTime, "MediumBlue")
+            String offset = buttonLink("newOffset|$deviceAndScheduleId", thisOffsetTime, "var(--sm-level, MediumBlue)")
             String removeRunButton = buttonLink("removeRunTime|$deviceAndScheduleId", "x", "red", "23px")
             // linkText is kept plain (no quotes) since it's embedded inside the onclick JS argument;
             // the icon markup itself is passed as displayText so it only appears in the visible label.
-            String copyScheduleButton = buttonLink("copySchedule|$deviceAndScheduleId", "Copy", "MediumBlue", "20px", "<iconify-icon icon='material-symbols:content-copy'></iconify-icon>")
+            String copyScheduleButton = buttonLink("copySchedule|$deviceAndScheduleId", "Copy", "var(--sm-level, MediumBlue)", "20px", "<iconify-icon icon='material-symbols:content-copy'></iconify-icon>")
             String copyToCellContent = copyScheduleButton
             String copyToCellTitle = "Copy this schedule to other devices of the same type"
             if (schedule.linkGroup) {
@@ -2612,7 +2703,7 @@ String renderScheduleTableMarkup() {
                 copyToCellTitle = "Linked group ${groupLabel} (${linkedScheduleCount} schedules). Click the ${groupLabel} badge to see its members, or the chain icon to unlink just this device."
             }
             String desiredStateButton = buttonLink("desiredState|$deviceAndScheduleId", schedule.desiredState, "${schedule.desiredState == "on" ? "green" : "red"}", "15px; font-weight:bold")
-            String desiredLevelButton = buttonLink("desiredLevel|$deviceAndScheduleId|${deviceCapability}", schedule.desiredLevel.toString(), "MediumBlue")
+            String desiredLevelButton = buttonLink("desiredLevel|$deviceAndScheduleId|${deviceCapability}", schedule.desiredLevel.toString(), "var(--sm-level, MediumBlue)")
 
             // Handle button device specifics
             if (state.devices["$dev.id"].capability == "Button") {
@@ -2621,31 +2712,23 @@ String renderScheduleTableMarkup() {
                 // For button devices, show button config instead of desired state
                 def buttonCount = dev.currentValue("numberOfButtons") ?: 1
                 def buttonNum = schedule.buttonNumber ?: 1
-                def buttonOptions = (1..buttonCount).collect { n -> "<option value='${n}' ${n==buttonNum?'selected':''}>button ${n}</option>" }.join('')
-                def buttonSelect = "<select id='buttonNumber|${deviceAndScheduleId}' onchange=\"buttonNumberChange('${dev.id}','${scheduleId}',this.value)\">${buttonOptions}</select>"
+                def actions = getSupportedButtonActions(dev)
+                def actionVal = schedule.buttonAction ?: (actions ? actions[0] : "No commands found")
 
-                def actions = getSupportedButtonActions(dev) ?: ["No commands found"]
-                def actionVal = schedule.buttonAction ?: actions[0]
-                def actionOptions = actions.collect { a -> "<option value='${a}' ${a==actionVal?'selected':''}>${a}</option>" }.join('')
-                def actionSelect = "<select id='buttonAction|${deviceAndScheduleId}' onchange=\"buttonActionChange('${dev.id}','${scheduleId}',this.value)\">${actionOptions}</select>"
-
-                desiredStateButton = "${actionSelect}<br>${buttonSelect}"
+                // Action and button number are edited in a popup; the cell shows the current choice.
+                // Actions come from a fixed list (doubleTap/hold/push/release), so they are safe in the onclick.
+                String buttonLabel = actions ? "${actionVal}<br>button ${buttonNum}" : "No commands found"
+                desiredStateButton = popupCell("buttonConfig|${deviceAndScheduleId}", """buttonConfigPopup("${dev.id}","${scheduleId}","${actionVal}",${buttonNum},"${actions.join(',')}",${buttonCount})""", buttonLabel)
                 desiredLevelButton = ""
             } else if (state.devices["$dev.id"].capability == "Lock") {
-                // For lock devices, show lock/unlock dropdown
+                // For lock devices, lock/unlock is chosen in a popup
                 def lockAction = schedule.lockAction ?: "lock"
-                def lockOptions = ["lock", "unlock"].collect { a -> "<option value='${a}' ${a==lockAction?'selected':''}>${a}</option>" }.join('')
-                def lockSelect = "<select id='lockAction|${deviceAndScheduleId}' onchange=\"lockActionChange('${dev.id}','${scheduleId}',this.value)\">${lockOptions}</select>"
-
-                desiredStateButton = lockSelect
+                desiredStateButton = popupCell("lockAction|${deviceAndScheduleId}", """actionChoicePopup("${dev.id}","${scheduleId}","lock","${lockAction}")""", lockAction)
                 desiredLevelButton = ""
             } else if (state.devices["$dev.id"].capability == "Door") {
-                // For garage door/gate devices, show open/close dropdown
+                // For garage door/gate devices, open/close is chosen in a popup
                 def doorAction = schedule.doorAction ?: "close"
-                def doorOptions = ["open", "close"].collect { a -> "<option value='${a}' ${a==doorAction?'selected':''}>${a}</option>" }.join('')
-                def doorSelect = "<select id='doorAction|${deviceAndScheduleId}' onchange=\"doorActionChange('${dev.id}','${scheduleId}',this.value)\">${doorOptions}</select>"
-
-                desiredStateButton = doorSelect
+                desiredStateButton = popupCell("doorAction|${deviceAndScheduleId}", """actionChoicePopup("${dev.id}","${scheduleId}","door","${doorAction}")""", doorAction)
                 desiredLevelButton = ""
             } else if (state.devices["$dev.id"].capability == "Custom") {
                 // Custom devices run a chosen command (with parameters) instead of on/off
@@ -2656,10 +2739,10 @@ String renderScheduleTableMarkup() {
             } else if (state.devices["$dev.id"].capability == "Shade") {
                 // Shades use a direct 0-100 position instead of on/off state.
                 desiredStateButton = "<span style='color:#2196F3;font-weight:bold'>Position</span>"
-                desiredLevelButton = buttonLink("desiredLevel|$deviceAndScheduleId|Shade", schedule.desiredLevel.toString(), "MediumBlue")
+                desiredLevelButton = buttonLink("desiredLevel|$deviceAndScheduleId|Shade", schedule.desiredLevel.toString(), "var(--sm-level, MediumBlue)")
             } else {
                 desiredStateButton = buttonLink("desiredState|$deviceAndScheduleId", schedule.desiredState, "${schedule.desiredState == "on" ? "green" : "red"}", "15px; font-weight:bold")
-                desiredLevelButton = buttonLink("desiredLevel|$deviceAndScheduleId|${deviceCapability}", schedule.desiredLevel.toString(), "MediumBlue")
+                desiredLevelButton = buttonLink("desiredLevel|$deviceAndScheduleId|${deviceCapability}", schedule.desiredLevel.toString(), "var(--sm-level, MediumBlue)")
             }
 
             String skipComparisonButton = "-"
@@ -2768,7 +2851,7 @@ String renderScheduleTableMarkup() {
                     schedule.restore = true // Default to true if not set
                 }
 
-                def restoreToggle = (schedule.restore) ? buttonLink("restoreToggle|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "green", "23px") : buttonLink("restoreToggle|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "black", "23px")
+                def restoreToggle = (schedule.restore) ? buttonLink("restoreToggle|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "green", "23px") : buttonLink("restoreToggle|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "var(--sm-unchecked, black)", "23px")
                 str += "<td ${tdAttr} title='Restore this schedule at boot/mode change'>$restoreToggle</td>"
             }
 
@@ -2786,10 +2869,10 @@ String renderScheduleTableMarkup() {
                 String secondaryStartTime = getTimeFromDateTimeString(secondary.startTime)
                 String secondaryOffsetValue = (secondary.offset != null) ? secondary.offset.toString() : "0"
 
-                String secondaryUseVariableButton = (secondary.useVariableTime) ? buttonLink("useVariableTimeSecondaryUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "purple", "23px") : buttonLink("useVariableTimeSecondaryChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "black", "23px")
-                String secondarySunTimeButton = (secondary.sunTime) ? buttonLink("sunTimeSecondaryUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "purple", "23px") : buttonLink("sunTimeSecondaryChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "black", "23px")
+                String secondaryUseVariableButton = (secondary.useVariableTime) ? buttonLink("useVariableTimeSecondaryUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "var(--sm-purple, purple)", "23px") : buttonLink("useVariableTimeSecondaryChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "var(--sm-unchecked, black)", "23px")
+                String secondarySunTimeButton = (secondary.sunTime) ? buttonLink("sunTimeSecondaryUnChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box'></iconify-icon>", "var(--sm-purple, purple)", "23px") : buttonLink("sunTimeSecondaryChecked|$deviceAndScheduleId", "<iconify-icon icon='material-symbols:check-box-outline-blank'></iconify-icon>", "var(--sm-unchecked, black)", "23px")
                 String secondarySunsetButton = (secondary.sunset) ? buttonLink("sunsetSecondaryUnChecked|$deviceAndScheduleId", "<iconify-icon icon=ph:moon-stars-duotone></iconify-icon>", "DodgerBlue", "23px") : buttonLink("sunsetSecondaryChecked|$deviceAndScheduleId", "<iconify-icon icon='ph:sun-duotone'></iconify-icon>", "orange", "23px")
-                String secondaryOffsetButton = buttonLink("newOffset|$deviceAndScheduleId|secondary", secondaryOffsetValue, "MediumBlue")
+                String secondaryOffsetButton = buttonLink("newOffset|$deviceAndScheduleId|secondary", secondaryOffsetValue, "var(--sm-level, MediumBlue)")
 
                 String secondaryStartDisplay
                 if (secondary.sunTime) {
@@ -2798,15 +2881,15 @@ String renderScheduleTableMarkup() {
                     if (secondary.variableTime) {
                         def variableValue = getValueForHubVariable(secondary.variableTime)
                         if (variableValue == null) {
-                            secondaryStartDisplay = buttonLink("selectVariableStartTime|$deviceAndScheduleId|secondary", "Select Variable", "MediumBlue")
+                            secondaryStartDisplay = buttonLink("selectVariableStartTime|$deviceAndScheduleId|secondary", "Select Variable", "var(--sm-level, MediumBlue)")
                         } else {
-                            secondaryStartDisplay = buttonLink("selectVariableStartTime|$deviceAndScheduleId|secondary", formatHubVariableNameWithTime(secondary.variableTime, secondary.startTime), "MediumBlue")
+                            secondaryStartDisplay = buttonLink("selectVariableStartTime|$deviceAndScheduleId|secondary", formatHubVariableNameWithTime(secondary.variableTime, secondary.startTime), "var(--sm-level, MediumBlue)")
                         }
                     } else {
-                        secondaryStartDisplay = buttonLink("selectVariableStartTime|$deviceAndScheduleId|secondary", "Select<br>Variable", "MediumBlue")
+                        secondaryStartDisplay = buttonLink("selectVariableStartTime|$deviceAndScheduleId|secondary", "Select<br>Variable", "var(--sm-level, MediumBlue)")
                     }
                 } else {
-                    secondaryStartDisplay = buttonLink("editStartTime|$deviceAndScheduleId|secondary", secondaryStartTime, "MediumBlue", "15px", formatTimeAmPm(secondaryStartTime))
+                    secondaryStartDisplay = buttonLink("editStartTime|$deviceAndScheduleId|secondary", secondaryStartTime, "var(--sm-level, MediumBlue)", "15px", formatTimeAmPm(secondaryStartTime))
                 }
 
                 String secondaryBadgeClass = runsAtSecondary ? "schedule-badge schedule-badge-secondary schedule-badge-active" : "schedule-badge schedule-badge-secondary"
@@ -3741,8 +3824,8 @@ def getFormat(type, myText = "") {
     if (type == "noticable") return "<div style='color:#FF5722; font-weight: 500; padding: 3px 0;'>${myText}</div>"
     if (type == "important") return "<div style='color:#00BCD4; font-weight: 500; padding: 3px 0;'>${myText}</div>"
     if (type == "lessImportant") return "<div style='color:#4CAF50; font-weight: normal; padding: 3px 0;'>${myText}</div>"
-    if (type == "header") return "<div style='color:#212121; font-weight: bold; font-size: 16px; margin-top: 15px; margin-bottom: 5px;'>${myText}</div>"
-    if (type == "important2") return "<div style='color:#424242; font-weight: normal;'>${myText}</div>"
+    if (type == "header") return "<div style='color:var(--sm-text-strong, #212121); font-weight: bold; font-size: 16px; margin-top: 15px; margin-bottom: 5px;'>${myText}</div>"
+    if (type == "important2") return "<div style='color:var(--sm-text-muted, #424242); font-weight: normal;'>${myText}</div>"
 }
 
 // Helper to generate & format a button
@@ -3772,11 +3855,17 @@ String buttonLink(String btnName, String linkText, color = "#2196F3", font = "15
         if (linkedScheduleCount > 0) {
             String scheduleLabel = linkedScheduleCount == 1 ? "1 linked schedule" : "${linkedScheduleCount} linked schedules"
             String groupLabel = linkedScheduleCount == 1 ? "its linked group" : "their linked groups"
-            clickHandler = "event.preventDefault(); event.stopPropagation(); if (window.confirm('Changing the device type will unlink ${scheduleLabel} from ${groupLabel}. Continue?')) { buttonClick(this); } return false;"
+            clickHandler = "event.preventDefault(); event.stopPropagation(); confirmButtonClick(this, 'Change Device Type', 'Changing the device type will unlink ${scheduleLabel} from ${groupLabel}. Continue?'); return false;"
         }
     }
 
     return """<div class='form-group'><input type='hidden' name='${btnName}.type' value='button'></div><div><div class='submitOnChange' onclick="${clickHandler}" style='color:$color;cursor:pointer;font-size:$font;font-weight:500;padding:2px 4px;border-radius:4px;transition:all 0.3s ease;display:inline-block'>$shown</div></div><input type='hidden' name='settings[$btnName]' value=''>"""
+}
+
+// A table cell link that opens a popup. jsCall is a JavaScript call using double quotes only
+// (it sits in a single-quoted onclick); its values must come from the app, not from user input.
+String popupCell(String id, String jsCall, String label) {
+    return """<span role="button" id="${id}" onclick='event.preventDefault(); event.stopPropagation(); ${jsCall}; return false;' style='color:#2196F3;cursor:pointer;font-size:15px;font-weight:500;padding:2px 4px;border-radius:4px;transition:all 0.3s ease;display:inline-block'>${label}</span>"""
 }
 
 // Generate a new, empty schedule
@@ -3996,6 +4085,7 @@ def displayTitle() {
         str += getFormat("noticable", "<h3>[App Paused]</h3>")
     }
     str += getFormat("blueRegular", "${appName ? appName + ' - ' : ""}${state.name}: ${"ver " + state.version}")
+    str += loadThemeCSS()
     section (str) {}
 }
 
