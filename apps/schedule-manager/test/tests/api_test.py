@@ -12,6 +12,7 @@ import datetime
 import json
 import os
 import sys
+import threading
 import time
 import urllib.request
 from zoneinfo import ZoneInfo
@@ -89,6 +90,21 @@ class Hub:
 
     def set_time(self, dev, sid, hhmm):
         return self.call("updateTime", {"deviceId": dev, "scheduleId": sid, "startTime": hhmm})
+
+    def light(self, dev, sid, **settings):
+        return self.call("updateLightSettings", {"deviceId": dev, "scheduleId": sid, **settings})
+
+    def light_settings(self, dev, sid):
+        return self.call("getLightSettings", params=f"&deviceId={dev}&scheduleId={sid}")
+
+    def command(self, dev, command, args=None):
+        return self.call("testDeviceCommand", {"deviceId": dev, "command": command, "args": args or []})
+
+    def fades(self):
+        return self.call("testFades")
+
+    def level(self, dev):
+        return int(self.device(dev).get("level") or 0)
 
 
 class Results:
@@ -367,6 +383,10 @@ def suite_mode(hub, r, d):
 
     hub.run(sw, ssw)  # Switch schedule turns it on, so turning off is observable
     hub.wait_attr(sw, "switch", "on")
+    dim = d["DIM"]
+    sdim = hub.sched(dim)
+    hub.light(dim, sdim, level=90, fadeEnabled=True, fadeStartLevel=10, fadeDuration=300)
+    hub.run(dim, sdim)  # a long fade that the change to an unselected mode must stop
 
     info = hub.settings({"modeBool": {"value": True, "type": "bool"}})
     current = info["currentMode"]
@@ -387,6 +407,8 @@ def suite_mode(hub, r, d):
         hub.call("testModeChange", {"mode": current})  # simulated change into the unselected mode
         hub.wait_attr(sw, "switch", "off")
         r.check("unselected mode: Switch device turned off (existing behavior)", hub.device(sw).get("switch") == "off")
+        r.check("unselected mode: running fade stopped and dimmer turned off", dim not in (hub.fades() or {}) and
+                hub.wait_attr(dim, "switch", "off"), [hub.fades(), hub.device(dim)])
         time.sleep(2)
         r.check("unselected mode: Custom devices left alone", hub.calls(a) == before_a and hub.calls(b) == before_b)
 
@@ -516,6 +538,562 @@ def suite_lockdoor(hub, r, d):
     r.check("invalid lock action ignored", hub.state()[lk]["schedules"][sl]["lockAction"] == "lock")
 
 
+def suite_light(hub, r, d):
+    """Dimmer schedules: level, color temperature and color are set in the light settings popup."""
+    rgbw, dim, ct = d["RGBW"], d["DIM"], d["CT"]
+    types = hub.reset(d["custom_fixture"]).get("devices", {})
+    r.check("color, CT and plain dimmers start as Dimmer", all(types.get(x) == "Dimmer" for x in (rgbw, dim, ct)), types)
+    s_rgbw, s_dim, s_ct = hub.sched(rgbw), hub.sched(dim), hub.sched(ct)
+    sup = lambda dev, sid: hub.light_settings(dev, sid)["supports"]
+    r.check("RGBW light supports CT and color", sup(rgbw, s_rgbw) == {"ct": True, "color": True}, sup(rgbw, s_rgbw))
+    r.check("CT light supports only CT", sup(ct, s_ct) == {"ct": True, "color": False}, sup(ct, s_ct))
+    r.check("plain dimmer supports neither", sup(dim, s_dim) == {"ct": False, "color": False}, sup(dim, s_dim))
+    defaults = hub.light_settings(dim, s_dim)["settings"]
+    r.check("new schedule: level 100, no color, no fade",
+            defaults["level"] == 100 and defaults["colorMode"] == "none" and defaults["fadeEnabled"] is False, defaults)
+
+    cases = [
+        ("level above 100", dict(level=101), "Level must be"),
+        ("non-numeric level", dict(level="bright"), "Level must be"),
+        ("fractional level", dict(level="50.5"), "Level must be"),
+        ("unknown color option", dict(level=50, colorMode="hsv"), "Unknown color option"),
+        ("CT below range", dict(level=50, colorMode="ct", colorTemperature=500), "Color temperature must be"),
+        ("CT missing", dict(level=50, colorMode="ct", colorTemperature=""), "Color temperature must be"),
+        ("bad hex color", dict(level=50, colorMode="rgb", colorHex="red"), "hex color"),
+        ("fade without duration", dict(level=50, fadeEnabled=True, fadeDuration=""), "Fade duration"),
+        ("fade too short", dict(level=50, fadeEnabled=True, fadeDuration=5), "Fade duration"),
+        ("fade too long", dict(level=50, fadeEnabled=True, fadeDuration=90000), "Fade duration"),
+        ("fade start above 100", dict(level=50, fadeEnabled=True, fadeDuration=60, fadeStartLevel=120), "Fade start level"),
+    ]
+    for name, body, expect in cases:
+        res = hub.light(rgbw, s_rgbw, **body)
+        r.check(f"rejects {name}", isinstance(res, dict) and res.get("success") is False and expect in (res.get("error") or ""), res)
+    res = hub.light(ct, s_ct, level=50, colorMode="rgb", colorHex="#0000FF")
+    r.check("rejects color on a CT-only light", res.get("success") is False and "does not support color" in res.get("error", ""), res)
+    res = hub.light(dim, s_dim, level=50, colorMode="ct", colorTemperature=2700)
+    r.check("rejects CT on a plain dimmer", res.get("success") is False and "does not support color temperature" in res.get("error", ""), res)
+    r.check("rejected saves leave the schedule unchanged", hub.state()[rgbw]["schedules"][s_rgbw]["desiredLevel"] == 100)
+
+    # Color temperature
+    res = hub.light(ct, s_ct, level=40, colorMode="ct", colorTemperature="2700")
+    r.check("CT saved", res.get("success") is True, res)
+    hub.command(ct, "off")
+    hub.run(ct, s_ct)
+    r.check("CT schedule sets color temperature", hub.wait_attr(ct, "colorTemperature", "2700"), hub.device(ct))
+    r.check("CT schedule sets level and turns on", hub.wait_attr(ct, "level", "40") and hub.wait_attr(ct, "switch", "on"), hub.device(ct))
+    # Level 1 is sent as setLevel then setColorTemperature (Hue's driver ignores 1 in the combined command)
+    hub.light(ct, s_ct, level=1, colorMode="ct", colorTemperature=3000)
+    hub.command(ct, "off")
+    hub.run(ct, s_ct)
+    r.check("CT schedule at level 1 sets both", hub.wait_attr(ct, "colorTemperature", "3000") and hub.wait_attr(ct, "level", "1")
+            and hub.wait_attr(ct, "switch", "on"), hub.device(ct))
+
+    # Color: blue is hue 67 (Hubitat's 0-100 scale), saturation 100; the level comes from the schedule
+    res = hub.light(rgbw, s_rgbw, level=30, colorMode="rgb", colorHex="#0000ff")
+    r.check("color saved (hex upper-cased)", res.get("success") and hub.state()[rgbw]["schedules"][s_rgbw]["colorHex"] == "#0000FF",
+            hub.state()[rgbw]["schedules"][s_rgbw])
+    hub.run(rgbw, s_rgbw)
+    r.check("color schedule sets hue/saturation/level", hub.wait_attr(rgbw, "hue", "67") and hub.wait_attr(rgbw, "saturation", "100")
+            and hub.wait_attr(rgbw, "level", "30"), hub.device(rgbw))
+    hub.light(rgbw, s_rgbw, level=80, colorMode="rgb", colorHex="#FF8080")
+    hub.run(rgbw, s_rgbw)
+    r.check("pastel color: hue 0, saturation 50", hub.wait_attr(rgbw, "hue", "0") and hub.wait_attr(rgbw, "saturation", "50")
+            and hub.wait_attr(rgbw, "level", "80"), hub.device(rgbw))
+    hub.light(rgbw, s_rgbw, level=55, colorMode="ct", colorTemperature=4000)
+    hub.run(rgbw, s_rgbw)
+    r.check("RGBW light with CT schedule switches to CT", hub.wait_attr(rgbw, "colorTemperature", "4000")
+            and hub.wait_attr(rgbw, "colorMode", "CT") and hub.wait_attr(rgbw, "level", "55"), hub.device(rgbw))
+    st = hub.state()[rgbw]["schedules"][s_rgbw]
+    r.check("switching to CT keeps the last color for the popup", st["colorHex"] == "#FF8080" and st["colorMode"] == "ct", st)
+    hub.light(rgbw, s_rgbw, level=65, colorMode="none")
+    hub.command(rgbw, "setColorTemperature", [3000])
+    hub.wait_attr(rgbw, "colorTemperature", "3000")
+    hub.run(rgbw, s_rgbw)
+    r.check("'Don't change' color sets only the level", hub.wait_attr(rgbw, "level", "65") and hub.device(rgbw).get("colorTemperature") == "3000",
+            hub.device(rgbw))
+
+    # Plain dimmer still works as before
+    hub.light(dim, s_dim, level=35)
+    hub.run(dim, s_dim)
+    r.check("plain dimmer schedule sets level", hub.wait_attr(dim, "level", "35") and hub.wait_attr(dim, "switch", "on"), hub.device(dim))
+    hub.button(f"desiredState|{dim}|{s_dim}")
+    hub.run(dim, s_dim)
+    r.check("dimmer 'off' schedule turns off", hub.wait_attr(dim, "switch", "off"), hub.device(dim))
+
+    # Table shows the popup link with the color details under the level
+    hub.light(ct, s_ct, level=40, colorMode="ct", colorTemperature=2700, fadeEnabled=True, fadeDuration=1800, fadeStartLevel=5)
+    hub.light(rgbw, s_rgbw, level=30, colorMode="rgb", colorHex="#00FF00")
+    html = hub.call("getScheduleTable")
+    r.check("table: dimmer cell opens the light popup", f"lightSettings|{ct}|{s_ct}" in html and "lightSettingsPopup(" in html)
+    r.check("table: no old level popup for dimmers", f"desiredLevel|{ct}|" not in html)
+    r.check("table: shows color temperature", "2700K" in html)
+    r.check("table: shows fade start and length", "fade from 5 30 min" in html)
+    r.check("table: shows a color swatch", "background:#00FF00" in html)
+    r.check("table: off schedules hide the level cell", f"lightSettings|{dim}|{s_dim}" not in html)
+
+    # Restore applies color and level
+    hub.reset(d["custom_fixture"])
+    s_ct = hub.sched(ct)
+    hub.light(ct, s_ct, level=22, colorMode="ct", colorTemperature=6000)
+    hub.set_time(ct, s_ct, "00:01")
+    hub.button("updateButton")
+    hub.command(ct, "setColorTemperature", [3000])
+    hub.command(ct, "setLevel", [90])
+    hub.wait_attr(ct, "level", "90")
+    hub.button("restoreStateButton")
+    r.check("restore applies color temperature and level", hub.wait_attr(ct, "colorTemperature", "6000") and hub.wait_attr(ct, "level", "22"),
+            hub.device(ct))
+
+
+def suite_fade(hub, r, d):
+    """Dimmer fades: the app steps the level from the start level to the schedule's level over the duration."""
+    rgbw, dim, ct = d["RGBW"], d["DIM"], d["CT"]
+    hub.reset(d["custom_fixture"])
+    s_dim, s_ct, s_rgbw = hub.sched(dim), hub.sched(ct), hub.sched(rgbw)
+
+    # Fade up from a fixed start level
+    hub.light(dim, s_dim, level=60, fadeEnabled=True, fadeStartLevel=10, fadeDuration=20)
+    hub.command(dim, "off")
+    hub.wait_attr(dim, "switch", "off")
+    start = time.time()
+    hub.run(dim, s_dim)
+    r.check("fade starts at the start level", hub.wait_attr(dim, "level", "10", timeout=4), hub.device(dim))
+    r.check("fade is recorded as running", dim in (hub.fades() or {}), hub.fades())
+    seen = []
+    while time.time() - start < 26:
+        seen.append(hub.level(dim))
+        if seen[-1] == 60 and dim not in (hub.fades() or {}):
+            break
+        time.sleep(1)
+    middle = [v for v in seen if 10 < v < 60]
+    r.check("fade passes through intermediate levels", len(set(middle)) >= 3, seen)
+    r.check("fade levels never go down while fading up", all(b >= a for a, b in zip(seen, seen[1:])), seen)
+    r.check("fade ends at the schedule's level", seen and seen[-1] == 60, seen)
+    elapsed = time.time() - start
+    r.check("fade takes about the configured time", 17 <= elapsed <= 26, elapsed)
+    r.check("finished fade is removed", dim not in (hub.fades() or {}), hub.fades())
+
+    # Fade down to 0 from the current level turns the light off at the end
+    hub.light(dim, s_dim, level=0, fadeEnabled=True, fadeStartLevel="", fadeDuration=12)
+    hub.run(dim, s_dim)
+    time.sleep(6)
+    mid = hub.level(dim)
+    r.check("fade from current level (60) goes down", 0 < mid < 60, mid)
+    r.check("fade to 0 turns the light off", hub.wait_attr(dim, "switch", "off", timeout=15), hub.device(dim))
+
+    # Fade from current level when the light is off starts from 0, and turning it off stops the fade
+    hub.light(dim, s_dim, level=100, fadeEnabled=True, fadeStartLevel="", fadeDuration=60)
+    hub.run(dim, s_dim)
+    r.check("fade from an off light turns it on at a low level", hub.wait_attr(dim, "switch", "on", timeout=8) and hub.level(dim) < 20,
+            hub.device(dim))
+    time.sleep(5)
+    hub.command(dim, "off")
+    time.sleep(8)
+    r.check("turning the light off stops the fade", dim not in (hub.fades() or {}) and hub.device(dim).get("switch") == "off",
+            [hub.fades(), hub.device(dim)])
+
+    # Another schedule for the device takes over from a running fade
+    hub.run(dim, s_dim)
+    hub.wait_attr(dim, "switch", "on", timeout=8)
+    hub.button(f"addNew|{dim}")
+    s2 = [x for x in hub.state()[dim]["schedules"] if x != s_dim][0]
+    hub.light(dim, s2, level=45)
+    hub.run(dim, s2)
+    time.sleep(6)
+    r.check("a new run replaces the fade", dim not in (hub.fades() or {}) and hub.level(dim) == 45, [hub.fades(), hub.device(dim)])
+
+    # Changing the level during a fade stops it (e.g. fading up from 0, at 15, set to 25)
+    hub.light(dim, s_dim, level=90, fadeEnabled=True, fadeStartLevel=10, fadeDuration=60)
+    hub.run(dim, s_dim)
+    time.sleep(8)
+    at = hub.level(dim)
+    hub.command(dim, "setLevel", [at + 15])
+    time.sleep(7)
+    r.check("setting a higher level during a fade stops it", dim not in (hub.fades() or {}) and hub.level(dim) == at + 15,
+            [at, hub.fades(), hub.device(dim)])
+
+    # ... and so does setting a level back along the fade's path
+    hub.light(dim, s_dim, level=90, fadeEnabled=True, fadeStartLevel=10, fadeDuration=60)
+    hub.run(dim, s_dim)
+    time.sleep(12)
+    hub.command(dim, "setLevel", [12])
+    time.sleep(7)
+    r.check("setting a lower level during a fade up stops it", dim not in (hub.fades() or {}) and hub.level(dim) == 12,
+            [hub.fades(), hub.device(dim)])
+
+    # The fade's own level reports don't stop it (fast steps: ~5 levels every 3 seconds)
+    hub.light(dim, s_dim, level=100, fadeEnabled=True, fadeStartLevel=0, fadeDuration=40)
+    hub.command(dim, "off")
+    hub.wait_attr(dim, "switch", "off")
+    hub.run(dim, s_dim)
+    time.sleep(20)
+    r.check("a fast fade is not stopped by its own level reports", dim in (hub.fades() or {}), [hub.fades(), hub.device(dim)])
+    r.check("a fast fade reaches its level", hub.wait_attr(dim, "level", "100", timeout=30), hub.device(dim))
+
+    # Skip the fade if the light is already on / off
+    res = hub.light(dim, s_dim, level=80, fadeEnabled=True, fadeStartLevel=0, fadeDuration=30, fadeSkipIf="sometimes")
+    r.check("unknown skip option is refused", res.get("success") is False and "skip" in res.get("error", ""), res)
+    hub.light(dim, s_dim, level=80, fadeEnabled=True, fadeStartLevel=0, fadeDuration=30, fadeSkipIf="on")
+    r.check("skip option is saved", hub.light_settings(dim, s_dim)["settings"].get("fadeSkipIf") == "on", hub.light_settings(dim, s_dim))
+    hub.command(dim, "setLevel", [35])
+    hub.wait_attr(dim, "level", "35")
+    hub.run(dim, s_dim)
+    time.sleep(5)
+    r.check("skip if on: a light that is on is left alone", dim not in (hub.fades() or {}) and hub.level(dim) == 35 and
+            hub.device(dim).get("switch") == "on", [hub.fades(), hub.device(dim)])
+    hub.command(dim, "off")
+    hub.wait_attr(dim, "switch", "off")
+    hub.run(dim, s_dim)
+    r.check("skip if on: a light that is off fades", hub.wait_attr(dim, "switch", "on", timeout=8) and dim in (hub.fades() or {}),
+            [hub.fades(), hub.device(dim)])
+    hub.command(dim, "off")
+    hub.wait_attr(dim, "switch", "off")
+    time.sleep(5)
+    r.check("turning the light off just after the fade turned it on stops the fade", dim not in (hub.fades() or {}) and
+            hub.device(dim).get("switch") == "off", [hub.fades(), hub.device(dim)])
+    hub.light(dim, s_dim, level=0, fadeEnabled=True, fadeStartLevel="", fadeDuration=30, fadeSkipIf="off")
+    hub.run(dim, s_dim)
+    time.sleep(5)
+    r.check("skip if off: a light that is off stays off", dim not in (hub.fades() or {}) and hub.device(dim).get("switch") == "off",
+            [hub.fades(), hub.device(dim)])
+    # A schedule whose fade is skipped leaves a fade already running on the light alone
+    hub.light(dim, s_dim, level=90, fadeEnabled=True, fadeStartLevel=10, fadeDuration=60, fadeSkipIf="none")
+    hub.run(dim, s_dim)
+    hub.wait_attr(dim, "switch", "on", timeout=5)
+    hub.button(f"addNew|{dim}")
+    s_skip = [x for x in hub.state()[dim]["schedules"] if x != s_dim][0]
+    hub.light(dim, s_skip, level=50, fadeEnabled=True, fadeStartLevel=0, fadeDuration=30, fadeSkipIf="on")
+    hub.run(dim, s_skip)
+    time.sleep(4)
+    r.check("a skipped fade leaves a running fade alone", dim in (hub.fades() or {}) and hub.fades()[dim]["to"] == 90,
+            [hub.fades(), hub.device(dim)])
+    hub.command(dim, "off")
+    hub.wait_attr(dim, "switch", "off")
+    time.sleep(1)
+    hub.light(dim, s_dim, level=0, fadeEnabled=True, fadeStartLevel="", fadeDuration=30, fadeSkipIf="off")
+    hub.light(dim, s_dim, level=45, fadeEnabled=False, fadeSkipIf="on")
+    r.check("turning the fade off keeps the skip option", hub.light_settings(dim, s_dim)["settings"].get("fadeSkipIf") == "off")
+    hub.run(dim, s_dim)
+    r.check("skip option only affects fades", hub.wait_attr(dim, "level", "45", timeout=8) and hub.device(dim).get("switch") == "on",
+            hub.device(dim))
+
+    # A fade keeps going after the app is updated (updated() unschedules every job)
+    hub.light(dim, s_dim, level=50, fadeEnabled=True, fadeStartLevel=20, fadeDuration=15)
+    hub.run(dim, s_dim)
+    time.sleep(3)
+    hub.button("updateButton")
+    r.check("fade survives an app update", hub.wait_attr(dim, "level", "50", timeout=20), hub.device(dim))
+
+    # Color is applied with the first step; a fade from 0 applies it once the light turns on
+    hub.light(ct, s_ct, level=40, colorMode="ct", colorTemperature=2200, fadeEnabled=True, fadeStartLevel=0, fadeDuration=10)
+    hub.command(ct, "setColorTemperature", [5000])
+    hub.command(ct, "off")
+    hub.wait_attr(ct, "switch", "off")
+    hub.run(ct, s_ct)
+    r.check("CT fade sets the color temperature", hub.wait_attr(ct, "colorTemperature", "2200", timeout=10), hub.device(ct))
+    r.check("CT fade reaches its level", hub.wait_attr(ct, "level", "40", timeout=15), hub.device(ct))
+    hub.light(rgbw, s_rgbw, level=70, colorMode="rgb", colorHex="#0000FF", fadeEnabled=True, fadeStartLevel=10, fadeDuration=10)
+    hub.command(rgbw, "setLevel", [100])
+    hub.wait_attr(rgbw, "level", "100")
+    hub.run(rgbw, s_rgbw)
+    low = None
+    deadline = time.time() + 4
+    while time.time() < deadline and low is None:
+        low = hub.level(rgbw) if hub.level(rgbw) < 70 else None
+        time.sleep(0.25)
+    r.check("color fade sets the color at the start level", hub.wait_attr(rgbw, "hue", "67", timeout=4) and low is not None and low <= 25,
+            [low, hub.device(rgbw)])
+    r.check("color fade reaches its level", hub.wait_attr(rgbw, "level", "70", timeout=15), hub.device(rgbw))
+
+    # Restore skips the fade and goes straight to the level
+    hub.reset(d["custom_fixture"])
+    s_dim = hub.sched(dim)
+    hub.light(dim, s_dim, level=33, fadeEnabled=True, fadeStartLevel=1, fadeDuration=600)
+    hub.set_time(dim, s_dim, "00:01")
+    hub.button("updateButton")
+    hub.button("restoreStateButton")
+    r.check("restore of a fade schedule sets the final level at once", hub.wait_attr(dim, "level", "33", timeout=5), hub.device(dim))
+    r.check("restore does not start a fade", dim not in (hub.fades() or {}), hub.fades())
+
+    # Two lights fading at once, started at the same moment (like linked schedules at one time)
+    hub.reset(d["custom_fixture"])
+    s_dim, s_ct = hub.sched(dim), hub.sched(ct)
+    hub.light(dim, s_dim, level=30, fadeEnabled=True, fadeStartLevel=60, fadeDuration=10)
+    hub.light(ct, s_ct, level=90, fadeEnabled=True, fadeStartLevel=40, fadeDuration=10)
+    threads = [threading.Thread(target=hub.run, args=(dev, sid)) for dev, sid in ((dim, s_dim), (ct, s_ct))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    r.check("fades started at the same moment are both recorded", {dim, ct} <= set(hub.fades() or {}), hub.fades())
+    r.check("two fades run together", hub.wait_attr(dim, "level", "30", timeout=16) and hub.wait_attr(ct, "level", "90", timeout=5),
+            [hub.device(dim), hub.device(ct)])
+
+    # A restore skipped by "Don't run if value is less" leaves the fade running
+    hub.reset(d["custom_fixture"])
+    s_dim = hub.sched(dim)
+    hub.light(dim, s_dim, level=80, fadeEnabled=True, fadeStartLevel=10, fadeDuration=60)
+    hub.set_time(dim, s_dim, "00:01")
+    hub.settings({"onlyRunWhenNotAlreadySetBool": {"value": True, "type": "bool"}})
+    try:
+        hub.button(f"toggleSkipComparison|{dim}|{s_dim}")
+        hub.button(f"toggleSkipComparison|{dim}|{s_dim}")
+        r.check("comparison set to less", hub.state()[dim]["schedules"][s_dim].get("skipComparison") == "less", hub.state()[dim])
+        hub.button("updateButton")
+        hub.command(dim, "off")  # "less" skips runs only for a light that is on
+        hub.wait_attr(dim, "switch", "off")
+        hub.run(dim, s_dim)
+        time.sleep(8)
+        r.check("fade started (light was off)", dim in (hub.fades() or {}), hub.fades())
+        hub.button("restoreStateButton")
+        time.sleep(4)
+        r.check("a skipped restore leaves the fade running", dim in (hub.fades() or {}) and hub.level(dim) < 80, [hub.fades(), hub.device(dim)])
+    finally:
+        hub.settings({"onlyRunWhenNotAlreadySetBool": {"value": False, "type": "bool"}}, updated=True)
+        hub.command(dim, "off")
+
+    # A dimmer with a minimum level (setLevel(1..9) reports 10): its reports don't stop a fade up or down
+    mind = d["MIN"]
+    s_min = hub.sched(mind)
+    hub.command(mind, "setMinLevel", [10])
+    hub.command(mind, "off")
+    hub.wait_attr(mind, "switch", "off")
+    hub.light(mind, s_min, level=30, fadeEnabled=True, fadeStartLevel=0, fadeDuration=45)
+    hub.run(mind, s_min)
+    time.sleep(15)
+    r.check("min-level light: reports of its minimum don't stop a fade up", mind in (hub.fades() or {}) and 10 <= hub.level(mind) <= 12,
+            [hub.fades(), hub.device(mind)])
+    r.check("min-level light: fade up reaches its level", hub.wait_attr(mind, "level", "30", timeout=45), hub.device(mind))
+    time.sleep(3)
+    hub.light(mind, s_min, level=0, fadeEnabled=True, fadeStartLevel="", fadeDuration=40)
+    hub.run(mind, s_min)
+    r.check("min-level light: fade down turns it off at the end", hub.wait_attr(mind, "switch", "off", timeout=50) and
+            mind not in (hub.fades() or {}), [hub.fades(), hub.device(mind)])
+
+
+def suite_activation(hub, r, d):
+    """Activation switches: every selected switch must be in its chosen state (an on/off toggle per switch)."""
+    a, sw, ct = d["A"], d["SW"], d["CT"]
+    hub.reset(d["custom_fixture"])
+    sa = hub.sched(a)
+    hub.save(a, sa, "startClean", [])
+    on_sw, on_ct = f"activationSwitchOn_{sw}", f"activationSwitchOn_{ct}"
+
+    def runs(label, expected):
+        before = hub.calls(a)
+        hub.run(a, sa)
+        if expected:
+            r.check(label, hub.wait_calls(a, before + 1))
+        else:
+            time.sleep(3)
+            r.check(label, hub.calls(a) == before)
+
+    def set_switches(sw_state, ct_state=None):
+        hub.command(sw, sw_state)
+        hub.wait_attr(sw, "switch", sw_state)
+        if ct_state:
+            hub.command(ct, ct_state)
+            hub.wait_attr(ct, "switch", ct_state)
+
+    def toggles():
+        return hub.call("testSettings", {"settings": {}, "read": [on_sw, on_ct]})["settings"]
+
+    try:
+        # A 3.8.0 install: one switch (a single device) with its state in the old enum
+        hub.call("testSettings", {"settings": {
+            "switchActivationBool": {"value": True, "type": "bool"},
+            "activationSwitch": {"value": sw, "type": "capability.switch"},
+            "activationSwitchOnOff": {"value": "off", "type": "enum"},
+            on_sw: {"value": None}, on_ct: {"value": None}},
+            "clearState": ["activationSwitchesMigrated"]})
+        set_switches("off")
+        runs("3.8.0 setting (one switch, must be off), switch off: runs", True)
+        r.check("3.8.0 setting copied to the switch's toggle", toggles().get(on_sw) == "false", toggles())
+        set_switches("on")
+        runs("3.8.0 setting, switch on: skipped", False)
+
+        # Several switches, each with its own state, like 'Override is off AND Morning Swim is on'
+        hub.settings({"activationSwitch": {"value": [sw, ct], "type": "capability.switch"},
+                      on_sw: {"value": False, "type": "bool"}, on_ct: {"value": True, "type": "bool"}}, updated=True)
+        set_switches("off", "on")
+        runs("two switches, both set: runs", True)
+        set_switches("off", "off")
+        runs("two switches, second not set: skipped", False)
+        set_switches("on", "on")
+        runs("two switches, first not set: skipped", False)
+
+        # A switch without a toggle value needs to be on (the toggle's default), even with the old enum still saved
+        hub.settings({on_ct: {"value": None}}, updated=True)
+        set_switches("off", "on")
+        runs("switch without a toggle value: must be on (on: runs)", True)
+        set_switches("off", "off")
+        runs("switch without a toggle value: must be on (off: skipped)", False)
+
+        # Deselecting a switch drops its toggle when saved; only the remaining switch counts
+        hub.settings({on_ct: {"value": True, "type": "bool"}}, updated=False)
+        hub.settings({"activationSwitch": {"value": [sw], "type": "capability.switch"}}, updated=True)
+        r.check("deselected switch's toggle removed", toggles().get(on_ct) is None, toggles())
+        set_switches("off", "off")
+        runs("switch removed: only the remaining one counts", True)
+
+        # Option on with no switches selected: nothing runs
+        hub.settings({"activationSwitch": {"value": None}}, updated=True)
+        runs("no switch selected: skipped", False)
+    finally:
+        hub.call("testSettings", {"settings": {
+            "switchActivationBool": {"value": False, "type": "bool"},
+            "activationSwitch": {"value": None}, "activationSwitchOnOff": {"value": None},
+            on_sw: {"value": None}, on_ct: {"value": None}}, "updated": True})
+
+
+def suite_timewindow(hub, r, d):
+    """Time window: schedules (and restores) only run between two times; each end a time or sunrise/sunset + offset."""
+    a = d["A"]
+    hub.reset(d["custom_fixture"])
+    sa = hub.sched(a)
+    hub.save(a, sa, "startClean", [])
+    info = hub.call("testTimeWindow")
+    tz = ZoneInfo(info["timeZone"])
+    sun = {"Sunrise": info["sunrise"], "Sunset": info["sunset"]}
+
+    def at(minute):
+        """A time input value for today at this minute of the day (hub time zone)."""
+        minute %= 1440
+        t = datetime.datetime.now(tz).replace(hour=minute // 60, minute=minute % 60, second=0, microsecond=0)
+        return {"value": t.strftime("%Y-%m-%dT%H:%M:%S.000%z"), "type": "time"}
+
+    def window(start, end):
+        """Each end is minutes from now, or ("Sunrise"|"Sunset", minutes from now) to use a sun time with an offset.
+        Waits out the end of a minute first, so the minute can't change before the run that follows."""
+        while datetime.datetime.now(tz).second >= 40:
+            time.sleep(1)
+        now = hub.call("testTimeWindow")["now"]
+        values = {"timeWindowBool": {"value": True, "type": "bool"}}
+        for name, spec in (("timeWindowStart", start), ("timeWindowEnd", end)):
+            if isinstance(spec, tuple):
+                values[name + "Type"] = {"value": spec[0], "type": "enum"}
+                values[name + "Offset"] = {"value": now + spec[1] - sun[spec[0]], "type": "number"}
+                values[name] = {"value": None}
+            else:
+                values[name + "Type"] = {"value": "Time", "type": "enum"}
+                values[name] = at(now + spec)
+                values[name + "Offset"] = {"value": None}
+        hub.settings(values, updated=True)
+
+    def runs(label, expected):
+        before = hub.calls(a)
+        hub.run(a, sa)
+        if expected:
+            ok = hub.wait_calls(a, before + 1)
+        else:
+            time.sleep(3)
+            ok = hub.calls(a) == before
+        r.check(label, ok, hub.call("testTimeWindow"))
+
+    try:
+        window(-60, 60)
+        r.check("inside a time window: no problem reported", hub.call("testTimeWindow")["problem"] is None, hub.call("testTimeWindow"))
+        runs("inside the window: runs", True)
+        window(60, 120)
+        problem = hub.call("testTimeWindow")["problem"]
+        r.check("outside the window: problem names the window", bool(problem) and "is outside" in problem, problem)
+        runs("outside the window: skipped", False)
+        # Overnight-style windows: the end is before the start
+        window(120, 60)
+        runs("window ending before it starts covers now (wraps midnight): runs", True)
+        window(60, -60)
+        runs("wrapping window that excludes now: skipped", False)
+        window(0, 0)
+        runs("same start and end: all day", True)
+        window(0, 60)
+        runs("start minute is included: runs", True)
+        window(1, 60)
+        runs("a minute before the start: skipped", False)
+        window(-60, 0)
+        runs("end minute is not included: skipped", False)
+
+        # Sunrise/sunset ends with offsets
+        window(("Sunrise", -30), ("Sunset", 30))
+        runs("sunrise/sunset with offsets around now: runs", True)
+        window(("Sunrise", 30), ("Sunset", 90))
+        runs("sunrise/sunset window starting after now: skipped", False)
+
+        # Missing end: treated as not set (logged), so nothing runs
+        hub.settings({"timeWindowEndType": {"value": "Time", "type": "enum"}, "timeWindowEnd": {"value": None}}, updated=True)
+        runs("window without an end time: skipped", False)
+
+        # A time saved on the other side of a daylight saving change keeps its clock time. (The hub converts a value
+        # to the current offset when it is saved, so a stale offset can't be planted through settings: test the reader.)
+        import urllib.parse
+        for raw, minute in (("2026-07-10T05:00:00.000-0700", 300), ("2026-01-10T05:00:00.000-0800", 300),
+                            ("2026-07-10T23:45:00.000+0000", 1425)):
+            parsed = hub.call("testTimeWindow", params="&timeInput=" + urllib.parse.quote(raw))["parsed"]
+            r.check(f"saved time {raw} is read as its clock time", parsed == minute, parsed)
+
+        # Restore after a mode change: only inside the window, and only from a run that was inside it
+        def hhmm(minute):
+            minute %= 1440
+            return f"{minute // 60:02d}:{minute % 60:02d}"
+
+        cur = hub.call("testTimeWindow")["now"]
+        hub.set_time(a, sa, hhmm(cur - 30))
+        hub.button("updateButton")
+        hub.button(f"restoreToggle|{a}|{sa}")
+        current = hub.settings({"modeBool": {"value": True, "type": "bool"}})["currentMode"]
+        hub.settings({"mode": {"value": [current], "type": "mode"},
+                      "restoreAfterModeChangeBool": {"value": True, "type": "bool"}}, updated=True)
+        window(60, 120)
+        before = hub.calls(a)
+        hub.call("testModeChange", {"mode": current})
+        time.sleep(3)
+        r.check("mode-change restore outside the window: skipped", hub.calls(a) == before)
+        window(-60, 60)
+        hub.call("testModeChange", {"mode": current})
+        r.check("mode-change restore inside the window: restores the run from inside it", hub.wait_calls(a, before + 1))
+        cur = hub.call("testTimeWindow")["now"]
+        hub.set_time(a, sa, hhmm(cur - 90))
+        hub.button("updateButton")
+        window(-60, 60)
+        before = hub.calls(a)
+        hub.call("testModeChange", {"mode": current})
+        time.sleep(3)
+        r.check("restore ignores a schedule whose last run was outside the window", hub.calls(a) == before)
+
+        # Option off: no restriction, whatever the window says
+        hub.settings({"modeBool": {"value": False, "type": "bool"}, "restoreAfterModeChangeBool": {"value": False, "type": "bool"}})
+        window(60, 120)
+        hub.settings({"timeWindowBool": {"value": False, "type": "bool"}}, updated=True)
+        runs("option off: runs", True)
+    finally:
+        hub.settings({"timeWindowBool": {"value": False, "type": "bool"}, "modeBool": {"value": False, "type": "bool"},
+                      "mode": {"value": None}, "restoreAfterModeChangeBool": {"value": False, "type": "bool"},
+                      **{n: {"value": None} for n in ("timeWindowStartType", "timeWindowStart", "timeWindowStartOffset",
+                                                      "timeWindowEndType", "timeWindowEnd", "timeWindowEndOffset")}},
+                     updated=True)
+
+
+def suite_lightcopy(hub, r, d):
+    """Copying and linking dimmer schedules checks that targets support the color setting."""
+    rgbw, dim, ct = d["RGBW"], d["DIM"], d["CT"]
+    hub.reset(d["custom_fixture"])
+    s_ct = hub.sched(ct)
+    hub.light(ct, s_ct, level=40, colorMode="ct", colorTemperature=2700, fadeEnabled=True, fadeDuration=300)
+    targets = hub.call("getCopyTargetDevices", params=f"&deviceId={ct}")
+    r.check("copy targets are the other dimmers", set(targets) == {rgbw, dim, d["MIN"]}, targets)
+    res = hub.call("copyScheduleToDevices", {"deviceId": ct, "scheduleId": s_ct, "targetDeviceIds": [rgbw, dim], "link": True})
+    skipped = {x["deviceId"]: x["reason"] for x in res.get("skipped", [])}
+    r.check("CT schedule copies to a color light", res.get("copied") == 1, res)
+    r.check("plain dimmer skipped: no color temperature", skipped.get(dim) == "does not support color temperature", skipped)
+    linked = [s for s in hub.state()[rgbw]["schedules"].values() if s.get("linkGroup")]
+    r.check("linked copy carries color and fade", linked and linked[0]["colorTemperature"] == 2700 and linked[0]["fadeDuration"] == 300, linked)
+    s_linked = [k for k, v in hub.state()[rgbw]["schedules"].items() if v.get("linkGroup")][0]
+    res = hub.light(rgbw, s_linked, level=40, colorMode="rgb", colorHex="#FF0000")
+    r.check("color a linked CT-only light can't show is refused", res.get("success") is False and "SMTEST CT Light does not support color" in res.get("error", ""), res)
+    res = hub.light(ct, s_ct, level=75, colorMode="ct", colorTemperature=5000)
+    linked = [s for s in hub.state()[rgbw]["schedules"].values() if s.get("linkGroup")]
+    r.check("editing light settings mirrors to linked copy", res.get("success") and linked[0]["desiredLevel"] == 75 and linked[0]["colorTemperature"] == 5000, linked)
+
+
 def suite_cron(hub, r, d, tz):
     dd = d["D"]
     hub.reset({**d["custom_fixture"], dd: "Custom"})
@@ -533,7 +1111,7 @@ def suite_cron(hub, r, d, tz):
     expect_device(hub, r, dd, "setBrightness", "[42]", "Integer", "hub scheduler fires custom command")
 
 
-SUITES = ["selection", "meta", "validate", "save", "exec", "copy", "linkvalidate", "restore", "typerestore", "mode", "modefrom", "button", "buttonvalidate", "optionalargs", "lockdoor", "regression"]
+SUITES = ["selection", "meta", "validate", "save", "exec", "copy", "linkvalidate", "restore", "typerestore", "mode", "modefrom", "button", "buttonvalidate", "optionalargs", "lockdoor", "regression", "light", "lightcopy", "fade", "activation", "timewindow"]
 
 
 def main():
@@ -545,9 +1123,11 @@ def main():
     cfg = json.load(open(args.config))
     hub = Hub(cfg)
     a, b, c, dd = cfg["actuators"]
-    d = {"A": a, "B": b, "C": c, "D": dd, "SW": cfg["switch"], "BTN": cfg["button"], "LOCK": cfg["lock"], "DOOR": cfg["door"], "actuators": [a, b, c, dd]}
+    d = {"A": a, "B": b, "C": c, "D": dd, "SW": cfg["switch"], "BTN": cfg["button"], "LOCK": cfg["lock"], "DOOR": cfg["door"], "actuators": [a, b, c, dd],
+         "RGBW": cfg["rgbw"], "DIM": cfg["dimmer"], "CT": cfg["ct"], "MIN": cfg["mindim"]}
     # The virtual garage door also has PushableButton, so it would be inferred as Button: pin it to Door
-    d["custom_fixture"] = {a: "Custom", b: "Custom", c: "Custom", dd: "Custom", cfg["switch"]: "Switch", cfg["door"]: "Door"}
+    d["custom_fixture"] = {a: "Custom", b: "Custom", c: "Custom", dd: "Custom", cfg["switch"]: "Switch", cfg["door"]: "Door",
+                           cfg["rgbw"]: "Dimmer", cfg["dimmer"]: "Dimmer", cfg["ct"]: "Dimmer", cfg["mindim"]: "Dimmer"}
 
     selected = args.only.split(",") if args.only else SUITES + (["cron"] if args.cron else [])
     r = Results()

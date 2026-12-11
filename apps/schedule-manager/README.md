@@ -1,5 +1,7 @@
 # Schedule Manager
 
+[![lifetime downloads since v3.9.0](https://img.shields.io/github/downloads/evcallia/hubitat/schedule-manager-child.groovy?displayAssetName=false&label=lifetime%20downloads%20since%20v3.9.0)](https://github.com/evcallia/hubitat/releases)
+
 ## Overview
 This app provides a timetable for scheduling device states, levels, positions, and actions. Each device can have any number of schedules, and schedules can be copied or kept synchronized across compatible devices.
 
@@ -11,6 +13,7 @@ See below for features and advanced options.
 - Schedules based on Hub Variable time (date, time or datetime)
 - Individual schedules may be paused
 - Set the desired state, level, shade position, or action at each scheduled time
+- Set a color temperature or color for color bulbs, and slowly fade dimmers to their level
 - Copy a schedule to other configured devices of the same selected type
 - Link copied schedules so future edits remain synchronized across devices
 - Run any device command (with parameters) on a schedule using the **Custom** type, e.g. a vacuum scene or an alarm's `setMode`
@@ -20,14 +23,21 @@ See below for features and advanced options.
    - [Optional] Turn off devices when mode changes to an unselected mode
    - [Optional] Restore devices to latest schedule when mode changes to a selected mode
      - [Optional] Only restore when coming from an unselected mode (e.g. Away -> Evening restores, Evening -> Night doesn't)
-2. [Optional] Configure a switch which must be set for a schedule to be applied
-3. [Optional] Turn "on" devices before issuing "setLevel" command.
+2. [Optional] Configure switches which must be set for schedules to be applied
+   - Select any number of switches; each gets an on/off toggle for its required state, e.g. "Override must be off"
+     and "Morning Swim must be on". All of them must match.
+3. [Optional] Only run schedules between two times, e.g. 5:00 AM to sunrise
+   - Each end is a time, or sunrise/sunset with an offset in minutes
+   - A window that ends before it starts runs overnight (e.g. 22:00 to 06:00); the same start and end means all day
+   - Restores after a reboot or mode change only happen inside the window, and restore from the latest schedule that
+     ran inside it
+4. [Optional] Turn "on" devices before issuing "setLevel" command.
    - Useful when a device doesn't turn on via a setLevel command
-4. [Optional] Pause all schedules
-5. [Optional] Restore device settings to latest schedule when hub reboots
+5. [Optional] Pause all schedules
+6. [Optional] Restore device settings to latest schedule when hub reboots
    - When enabled, may be configured on a per-schedule basis
-6. [Optional] Enable dual times to run at the earlier or later value per schedule
-7. [Optional] Configure dimmer or shade schedules not to run if the device is already above/below the scheduled level or position
+7. [Optional] Enable dual times to run at the earlier or later value per schedule
+8. [Optional] Configure dimmer or shade schedules not to run if the device is already above/below the scheduled level or position
 
 ## Usage
 Add the code for both the parent and child apps. Install a new instance of the parent app and begin using it.
@@ -69,8 +79,39 @@ Use the copy icon in the **Copy / Link** column to choose one or more compatible
 - A target already in the same linked group is skipped instead of receiving a duplicate schedule.
 - Button schedules are only copied when the target supports the selected action and button number.
 - Custom command schedules are only copied when the target supports the same command and parameter values.
+- Dimmer schedules with a color temperature or color are only copied to lights that support it.
 
 Linked schedules display a matching letter badge, such as **A** or **B**, beside the unlink icon. Select the badge to see every device and effective run time in that group. Select the unlink icon to detach that schedule while leaving its configuration in place. If only one member remains, it is automatically changed back to an independent schedule.
+
+### Dimmers: Color and Fading
+
+Click a dimmer schedule's level (in the **Brightness / Open %** column) to open its light settings:
+
+- **Level**: 0-100. A level of 0 turns the light off.
+- **Color** (shown when the device supports it):
+  - *Don't change* leaves the light's color as it is.
+  - *Color temperature* sets the white color in kelvin, e.g. 2700 (warm) to 6500 (daylight). Needs the
+    `ColorTemperature` capability.
+  - *Color* sets a color from a color picker. Needs the `ColorControl` capability. The picker sets the hue and
+    saturation; the level sets the brightness.
+- **Fade slowly to this level**: the light goes from the **start level** to the schedule's level over the time you
+  choose (10 seconds to 24 hours).
+  - Leave the start level blank to start from the light's current level (0 if it is off). Set a start level of 0 to
+    fade up from off, or a level of 0 to fade out and turn off.
+  - Schedule Manager sets the level in steps, about one level per step, every 3 to 60 seconds, so it works with any
+    dimmer. The color is set with the first step.
+  - The fade stops if the light is turned off, its level is changed (from a switch, dashboard or another app),
+    another schedule for the light runs, or the mode changes to an unselected mode with "Turn off all devices in
+    unselected modes" on. Level reports from the fade's own steps don't stop it.
+  - **If the light is already on or off**: *Skip the fade if the light is already on* (e.g. a wake-up fade when
+    you're already up) or *already off* (e.g. a fade out when the light was already turned off). A skipped fade
+    leaves the light as it is. It continues after clicking **Done** or
+    **Update** and after the daily refresh.
+  - Restoring after a hub reboot or mode change goes straight to the schedule's level and color without fading.
+  - "Don't run if value is greater/less" compares the light's current level with the schedule's (final) level.
+
+The table shows the color temperature (e.g. `2700K`), a color swatch, and the fade (e.g. `fade from 5 30 min`) under
+the level.
 
 ### Custom Commands
 

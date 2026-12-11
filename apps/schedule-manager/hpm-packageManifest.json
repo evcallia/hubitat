@@ -1,8 +1,8 @@
 {
   "packageName": "Schedule Manager",
   "author": "Evan Callia",
-  "version": "3.8.0",
-  "releaseNotes": "- Add 'Custom' device type to run any device command on a schedule, like Rule Machine's custom action (e.g. a vacuum scene or an alarm's setMode)\n- Device selection now accepts any device; devices without a supported type start as 'Custom'\n- Choose the command and its parameters per schedule; enum parameters show their allowed values\n- Commands and parameters are validated when saved, copied, and run\n- Restore after reboot/mode change defaults to off for custom command schedules\n- Button, lock and garage door schedules: choose the action (and button number) in a popup instead of dropdowns in the table\n- Device type change confirmation and copy 'skipped targets' messages use the app's popup instead of browser dialogs\n- Support Hubitat's dark mode in the schedule table, popups and settings text\n- Option to restore after a mode change only when coming from an unselected mode (e.g. Away -> Evening, not Evening -> Night)\n- Bug fix: copy schedule returned an empty response when the source schedule was not found",
+  "version": "3.9.0",
+  "releaseNotes": "- Dimmer schedules can set a color temperature or color on lights that support it\n  - Optional fade from a start level (or the light's current level) over a set time, with an option to skip it if the light is already on or off\n  - A fade stops when the light is turned off or its level is changed\n- Level, color and fade are set in one popup, and the table shows them under the level\n- Activation switches: select several switches, each with its own required on/off state\n  - An existing activation switch and its on/off setting carry over\n- Option to only run schedules between two times (a time, or sunrise/sunset with an offset)\n  - Restores after a reboot or mode change only happen inside the window\n- Popups scroll when they're taller than the window, so Save stays reachable\n- Listed under Automations instead of Apps (Hubitat 2.5 and later)",
   "minimumHEVersion": "0.0.0",
   "dateReleased": "2024-11-18",
   "licenseFile": "https://raw.githubusercontent.com/evcallia/hubitat/refs/heads/main/LICENSE",
@@ -13,7 +13,7 @@
       "id": "ae6dbcf3-7b18-4ecc-9fb7-418032ff8d19",
       "name": "Schedule Manager",
       "namespace": "evcallia",
-      "location": "https://raw.githubusercontent.com/evcallia/hubitat/refs/heads/main/apps/schedule-manager/schedule-manager-parent.groovy",
+      "location": "https://github.com/evcallia/hubitat/releases/download/Schedule_Manager_v3.9.0/schedule-manager-parent.groovy",
       "required": true,
       "oauth": false,
       "primary": true
@@ -22,7 +22,7 @@
       "id": "828acbeb-8fbb-41e6-9416-a1e94787ca98",
       "name": "Schedule Manager (Child App)",
       "namespace": "evcallia",
-      "location": "https://raw.githubusercontent.com/evcallia/hubitat/refs/heads/main/apps/schedule-manager/schedule-manager-child.groovy",
+      "location": "https://github.com/evcallia/hubitat/releases/download/Schedule_Manager_v3.9.0/schedule-manager-child.groovy",
       "required": true,
       "oauth": true,
       "primary": false

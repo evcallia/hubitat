@@ -97,9 +97,20 @@
  *                     - Device type change confirmation and copy "skipped targets" messages use the app's popup instead of browser dialogs
  *                     - Support Hubitat's dark mode in the schedule table, popups and settings text
  *                     - Option to restore after a mode change only when coming from an unselected mode (e.g. Away -> Evening, not Evening -> Night)
+ *  3.9.0 - 2026-12-10 - Dimmer schedules can set a color temperature or color on lights that support it
+ *                       - Optional fade from a start level (or the light's current level) over a set time, with an option to skip it if the light is already on or off
+ *                       - A fade stops when the light is turned off or its level is changed
+ *                     - Level, color and fade are set in one popup, and the table shows them under the level
+ *                     - Activation switches: select several switches, each with its own required on/off state
+ *                       - An existing activation switch and its on/off setting carry over
+ *                     - Option to only run schedules between two times (a time, or sunrise/sunset with an offset)
+ *                       - Restores after a reboot or mode change only happen inside the window
+ *                     - Popups scroll when they're taller than the window, so Save stays reachable
+ *                     - Listed under Automations instead of Apps (Hubitat 2.5 and later)
  */
 
 import groovy.json.JsonOutput
+import groovy.transform.Field
 import java.time.format.DateTimeFormatter
 import java.time.LocalDate
 import java.time.ZonedDateTime
@@ -108,7 +119,7 @@ import org.quartz.CronExpression
 
 def titleVersion() {
     state.name = "Schedule Manager"
-    state.version = "3.8.0"
+    state.version = "3.9.0"
 }
 
 definition(
@@ -121,7 +132,10 @@ definition(
     parent: "evcallia:Schedule Manager",
     iconUrl: "",
     iconX2Url: "",
-    oauth: true
+    oauth: true,
+    // One execution at a time: schedules at the same time, fade steps, device events and table edits all
+    // read and write the same state (e.g. two linked fades starting together)
+    singleThreaded: true
 )
 preferences { page(name: "mainPage") }
 
@@ -218,15 +232,32 @@ def mainPage() {
                     input name: "restoreOnlyFromUnselectedModeBool", type: "bool", title: getFormat("important2", "<b>Only restore when coming from an unselected mode?</b><br><small>For example Away -> Evening restores, but Evening -> Night (both selected) leaves devices as they are.</small>"), defaultValue: false, submitOnChange: true, style: 'margin-left:130px'
                 }
             }
-            input name: "switchActivationBool", type: "bool", title: getFormat("important2", "<b>Only run schedules when a specific switch is set</b>"), defaultValue: false, submitOnChange: true, style: 'margin-left:10px'
+            input name: "switchActivationBool", type: "bool", title: getFormat("important2", "<b>Only run schedules when specific switches are set</b><br><small>Every selected switch must be in its chosen state.</small>"), defaultValue: false, submitOnChange: true, style: 'margin-left:10px'
             if (switchActivationBool) {
-                input name: "activationSwitch", type: "capability.switch", title: getFormat("important2", "Select required switch for activation"), submitOnChange: true, style: 'margin-left:70px', multiple: false, required: true
-                input name: "activationSwitchOnOff", type: "enum", title: getFormat("important2", "on or off?"), submitOnChange: true, style: 'margin-left:70px', multiple: false, required: true, options: ["on", "off"]
+                migrateActivationSwitchStates()
+                removeUnusedActivationSwitchStates()  // a deselected switch's toggle goes away now, not at Done
+                input name: "activationSwitch", type: "capability.switch", title: getFormat("important2", "Select required switches for activation"), submitOnChange: true, style: 'margin-left:70px', multiple: true, required: true
+                getActivationSwitches().each { dev ->
+                    boolean on = settings["activationSwitchOn_${dev.id}"] != false
+                    String states = on ? "<b>on</b>/off" : "on/<b>off</b>"
+                    input name: "activationSwitchOn_${dev.id}", type: "bool", title: getFormat("important2", "${dev.displayName} must be ${states}"), defaultValue: true, submitOnChange: true, style: 'margin-left:130px'
+                }
+            }
+            input name: "timeWindowBool", type: "bool", title: getFormat("important2", "<b>Only run schedules between two times?</b><br><small>Each end is a time, or sunrise/sunset with an offset. A window that ends before it starts runs overnight (e.g. 22:00 to 06:00).</small>"), defaultValue: false, submitOnChange: true, style: 'margin-left:10px'
+            if (timeWindowBool) {
+                ["Start": "timeWindowStart", "End": "timeWindowEnd"].each { String label, String name ->
+                    input name: "${name}Type", type: "enum", title: getFormat("important2", "${label} of window"), options: TIME_WINDOW_TYPES, defaultValue: "Time", submitOnChange: true, style: 'margin-left:70px', multiple: false, required: true
+                    if ((settings["${name}Type"] ?: "Time") == "Time") {
+                        input name: name, type: "time", title: getFormat("important2", "${label} time"), submitOnChange: true, style: 'margin-left:70px', required: true
+                    } else {
+                        input name: "${name}Offset", type: "number", title: getFormat("important2", "${label} offset in minutes (+/-)"), range: "-720..720", defaultValue: 0, submitOnChange: true, style: 'margin-left:70px', required: false
+                    }
+                }
             }
             input name: "activateOnBeforeLevelBool", type: "bool", title: getFormat("important2", "<b>Set 'on' before 'level'?</b><br><small>Use this option if a device does not turn on with a 'setLevel' command, but first needs to be turned on</small>"), defaultValue: false, submitOnChange: true, style: 'margin-left:10px'
             input name: "onlyRunWhenNotAlreadySetBool", type: "bool", title: getFormat("important2", "<b>Only run when not already set?</b><br><small>When enabled, dimmer/shade schedules can skip running based on the current level/position versus the desired value.<br>Adds 'Don't Run If Value Is' column.</small>"), defaultValue: false, submitOnChange: true, style: 'margin-left:10px'
             input name: "dualTimeBool", type: "bool", title: getFormat("important2", "<b>Enable earlier/later dual times?</b><br><small>Allows each schedule to configure two times and run at the earlier or later value.<br>Adds 'Earlier or Later' column.</small>"), defaultValue: false, submitOnChange: true, style: 'margin-left:10px'
-            input name: "restoreAfterBootBool", type: "bool", title: getFormat("important2", "<b>Restore device states after hub reboot?</b><br><small>When enabled, devices will be set to their last scheduled state after hub restart.<br>Adds \"Restore\" column.<br>The most recent run for a schedule must be within 7 days or it will be ignored.<br>If 'modes' or 'activation switch' are selected, restore will only take place if those conditions are met.</small>"), defaultValue: false, submitOnChange: true, style: 'margin-left:10px'
+            input name: "restoreAfterBootBool", type: "bool", title: getFormat("important2", "<b>Restore device states after hub reboot?</b><br><small>When enabled, devices will be set to their last scheduled state after hub restart.<br>Adds \"Restore\" column.<br>The most recent run for a schedule must be within 7 days or it will be ignored.<br>If 'modes', 'activation switch' or a time window are selected, restore will only take place if those conditions are met.</small>"), defaultValue: false, submitOnChange: true, style: 'margin-left:10px'
             input name: "pauseBool", type: "bool", title: getFormat("important2","<b>Pause all schedules</b>"), defaultValue:false, submitOnChange:true, style: 'margin-left:10px'
             input name: "logEnableBool", type: "bool", title: getFormat("important2", "<b>Enable Logging of App based device activity and refreshes?</b><br><small>Auto disables after configured duration</small>"), defaultValue: true, submitOnChange: true, style: 'margin-left:10px'
             if (logEnableBool) {
@@ -254,9 +285,11 @@ def mainPage() {
                         <li>Optional: Restore devices to latest schedule when mode changes to a selected mode. When this option is selected, a new column called "Restore" will appear in the table where you can manage this setting for individual times.</li>
                         <li>Optional: Only restore when coming from an unselected mode. For example, with Evening and Night selected, Away -> Evening restores but Evening -> Night leaves devices as they are.</li>
                     </ul>
-                    <li>Optional: Select a switch that needs to be set on/off in order for schedules to run. This can be used as an override switch or essentially a pause button for all schedules.</li>
+                    <li>Optional: Select switches that need to be set on/off in order for schedules to run (each with its own on/off; all must match). This can be used as an override switch or essentially a pause button for all schedules.</li>
+                    <li>Optional: Only run schedules between two times. Each end is a time, or sunrise/sunset with an offset in minutes; a window that ends before it starts runs overnight. Restores after a reboot or mode change only happen inside the window, and restore from the latest schedule that ran inside it (the manual restore button does too).</li>
+                    <li>Click a dimmer schedule's level to set its level, color temperature or color (for lights that support them), and an optional fade from a start level (blank = current level) over a set time. A fade stops if the light is turned off, its level is changed, or another of its schedules runs. The fade can be skipped when the light is already on (or off). Restores go straight to the final level.</li>
                     <li>Optional: Select whether you want device to first receive an 'on' command before a 'setLevel' command. Useful if a device does not turn on via a 'setLevel' command.</li>
-                    <li>Optional: Select whether you want to restore device state to last known schedule after hub reboot. When this option is selected, a new column called "Restore" will appear in the table where you can manage this setting for individual times. This respects the options for 'modes' and 'activation switches'. If there is not a schedule for the device in the last 7 days then the restore will be ignored. This is common if you're using hub variables and the value changed to some time in the future.</li>
+                    <li>Optional: Select whether you want to restore device state to last known schedule after hub reboot. When this option is selected, a new column called "Restore" will appear in the table where you can manage this setting for individual times. This respects the options for 'modes', 'activation switches' and the time window. If there is not a schedule for the device in the last 7 days then the restore will be ignored. This is common if you're using hub variables and the value changed to some time in the future.</li>
                     <li>Optional: Enable dual times. This allows you to select 2 times for a schedule and have it run at the earlier/later of them. Adds 'Earlier or Later' column.</li>
                     <li>Optional: Configure dimmer/shade schedules not to run if the device is already above/below the scheduled level/position. Adds 'Don't Run If Value Is' column.</li>
                     <li>Optional: Select whether you want to pause all schedules.</li>
@@ -314,6 +347,14 @@ mappings {
 
     path("/updateCustomCommand") {
         action: [POST: "updateCustomCommand"]
+    }
+
+    path("/getLightSettings") {
+        action: [GET: "getLightSettings"]
+    }
+
+    path("/updateLightSettings") {
+        action: [POST: "updateLightSettings"]
     }
 
     path("/getScheduleTable") {
@@ -539,6 +580,97 @@ def updateCustomCommand() {
     schedule.customArgs = trimTrailingEmptyArgs(args)
     syncLinkedSchedules(deviceId, scheduleId)
     render contentType: "application/json", data: JsonOutput.toJson([success: true, display: formatCustomCommand(schedule, dev)])
+}
+
+// Returns a dimmer schedule's level, color and fade settings, and which color options the
+// device supports, for the light settings popup.
+def getLightSettings() {
+    String deviceId = params.deviceId?.toString()
+    String scheduleId = params.scheduleId?.toString()
+    def dev = findSelectedDevice(deviceId)
+    def schedule = state.devices[deviceId]?.schedules?.get(scheduleId)
+    if (!dev || !schedule) {
+        return render(contentType: "application/json", data: JsonOutput.toJson([success: false, error: "Device or schedule not found"]))
+    }
+    if (state.devices[deviceId]?.capability != "Dimmer") {
+        return render(contentType: "application/json", data: JsonOutput.toJson([success: false, error: "Light settings are only for dimmer schedules"]))
+    }
+
+    return render(contentType: "application/json", data: JsonOutput.toJson([
+            success : true,
+            device  : dev.toString(),
+            supports: getLightColorSupport(dev),
+            settings: [
+                    level           : toIntOrNull(schedule.desiredLevel) ?: 0,
+                    colorMode       : getColorMode(schedule),
+                    colorTemperature: toIntOrNull(schedule.colorTemperature),
+                    colorHex        : schedule.colorHex,
+                    fadeEnabled     : schedule.fadeEnabled == true,
+                    fadeStartLevel  : toIntOrNull(schedule.fadeStartLevel),
+                    fadeDuration    : toIntOrNull(schedule.fadeDuration),
+                    fadeSkipIf      : getFadeSkipIf(schedule)
+            ]
+    ]))
+}
+
+def updateLightSettings() {
+    logDebug "updateLightSettings called with args ${request.JSON}"
+    def json = request.JSON
+    String deviceId = json.deviceId?.toString()
+    String scheduleId = json.scheduleId?.toString()
+    def dev = findSelectedDevice(deviceId)
+    def schedule = state.devices[deviceId]?.schedules?.get(scheduleId)
+    if (!dev || !schedule) {
+        return render(contentType: "application/json", data: JsonOutput.toJson([success: false, error: "Device or schedule not found"]))
+    }
+
+    if (state.devices[deviceId]?.capability != "Dimmer") {
+        return render(contentType: "application/json", data: JsonOutput.toJson([success: false, error: "Light settings are only for dimmer schedules"]))
+    }
+
+    Map parsed = parseLightSettings(json)
+    if (parsed.error) {
+        return render(contentType: "application/json", data: JsonOutput.toJson([success: false, error: parsed.error]))
+    }
+    Map settings = parsed.settings
+
+    String supportError = getLightScheduleValidationError(settings, dev)
+    if (supportError) {
+        return render(contentType: "application/json", data: JsonOutput.toJson([success: false, error: "This device ${supportError}."]))
+    }
+
+    // Linked schedules get the same settings, so every linked device must support the color choice too
+    String linkGroup = schedule.linkGroup?.toString()
+    if (linkGroup) {
+        List<String> linkedErrors = []
+        state.devices.each { memberDeviceId, memberConfig ->
+            if (memberDeviceId.toString() == deviceId) return
+            boolean linked = memberConfig.schedules?.any { memberScheduleId, memberSchedule -> memberSchedule?.linkGroup?.toString() == linkGroup }
+            if (!linked) return
+            def memberDevice = findSelectedDevice(memberDeviceId.toString())
+            String memberError = memberDevice ? getLightScheduleValidationError(settings, memberDevice) : "is no longer selected"
+            if (memberError) linkedErrors << "${memberDevice ?: memberDeviceId} ${memberError}".toString()
+        }
+        if (linkedErrors) {
+            String error = "This schedule is linked, and a linked device can't use this color setting: " + linkedErrors.join("; ") +
+                    ". Unlink the schedule or choose a setting every linked device supports."
+            return render(contentType: "application/json", data: JsonOutput.toJson([success: false, error: error]))
+        }
+    }
+
+    schedule.desiredLevel = settings.level
+    schedule.colorMode = settings.colorMode
+    // Keep the last value of an unused color option so it is still filled in if the user switches back
+    if (settings.colorMode == "ct") schedule.colorTemperature = settings.colorTemperature
+    if (settings.colorMode == "rgb") schedule.colorHex = settings.colorHex
+    schedule.fadeEnabled = settings.fadeEnabled
+    if (settings.fadeEnabled) {
+        schedule.fadeStartLevel = settings.fadeStartLevel
+        schedule.fadeDuration = settings.fadeDuration
+        schedule.fadeSkipIf = settings.fadeSkipIf
+    }
+    syncLinkedSchedules(deviceId, scheduleId)
+    return render(contentType: "application/json", data: JsonOutput.toJson([success: true]))
 }
 
 def getScheduleTable() {
@@ -979,6 +1111,478 @@ private String escapeHtmlText(value) {
             .replace("'", "&#39;")
 }
 
+//**** Light (Color and Fade) Helpers ****//
+
+// Fades are stepped by the app at most this often, and at least this often for long fades
+@Field static final int FADE_MIN_STEP_SECONDS = 3
+@Field static final int FADE_MAX_STEP_SECONDS = 60
+@Field static final int FADE_MIN_DURATION_SECONDS = 10
+@Field static final int FADE_MAX_DURATION_SECONDS = 86400
+@Field static final int COLOR_TEMPERATURE_MIN = 1000
+@Field static final int COLOR_TEMPERATURE_MAX = 10000
+
+// Which color options a dimmer schedule can use on this device
+private Map getLightColorSupport(dev) {
+    List<String> caps = dev?.capabilities?.collect { it.name } ?: []
+    return [
+            ct   : ("ColorTemperature" in caps) && dev.hasCommand("setColorTemperature"),
+            color: ("ColorControl" in caps) && dev.hasCommand("setColor")
+    ]
+}
+
+// "none" (always fade), "on" (skip the fade when the light is already on) or "off" (skip it when the light is already off)
+private String getFadeSkipIf(Map schedule) {
+    String skipIf = schedule?.fadeSkipIf?.toString()
+    return skipIf in ["on", "off"] ? skipIf : "none"
+}
+
+// "none" (leave the light's color alone), "ct" (color temperature) or "rgb" (hue/saturation color)
+private String getColorMode(Map schedule) {
+    String colorMode = schedule?.colorMode?.toString()
+    return colorMode in ["ct", "rgb"] ? colorMode : "none"
+}
+
+// A whole number from JSON (number or numeric string), or null when blank or not a whole number
+private Integer parseWholeNumber(value) {
+    if (value == null || value.toString().trim() == "") return null
+    try {
+        BigDecimal number = value.toString().trim().toBigDecimal()
+        if (number.stripTrailingZeros().scale() > 0) return null
+        return number.intValueExact()
+    } catch (Exception ignored) {
+        return null
+    }
+}
+
+private boolean isBlank(value) {
+    return value == null || value.toString().trim() == ""
+}
+
+// Validates the light settings popup's values. Returns [error: String] or [settings: Map].
+private Map parseLightSettings(Map json) {
+    Integer level = parseWholeNumber(json.level)
+    if (level == null || level < 0 || level > 100) {
+        return [error: "Level must be a whole number from 0 to 100."]
+    }
+
+    String colorMode = (json.colorMode ?: "none").toString()
+    if (!(colorMode in ["none", "ct", "rgb"])) {
+        return [error: "Unknown color option '${colorMode}'."]
+    }
+    Integer colorTemperature = null
+    String colorHex = null
+    if (colorMode == "ct") {
+        colorTemperature = parseWholeNumber(json.colorTemperature)
+        if (colorTemperature == null || colorTemperature < COLOR_TEMPERATURE_MIN || colorTemperature > COLOR_TEMPERATURE_MAX) {
+            return [error: "Color temperature must be a whole number of kelvin from ${COLOR_TEMPERATURE_MIN} to ${COLOR_TEMPERATURE_MAX}."]
+        }
+    } else if (colorMode == "rgb") {
+        colorHex = json.colorHex?.toString()?.trim()
+        if (!(colorHex ==~ /#[0-9A-Fa-f]{6}/)) {
+            return [error: "Color must be a hex color such as #FF8800."]
+        }
+        colorHex = colorHex.toUpperCase()
+    }
+
+    boolean fadeEnabled = json.fadeEnabled == true || json.fadeEnabled?.toString() == "true"
+    Integer fadeStartLevel = null
+    Integer fadeDuration = null
+    String fadeSkipIf = "none"
+    if (fadeEnabled) {
+        if (!isBlank(json.fadeStartLevel)) {
+            fadeStartLevel = parseWholeNumber(json.fadeStartLevel)
+            if (fadeStartLevel == null || fadeStartLevel < 0 || fadeStartLevel > 100) {
+                return [error: "Fade start level must be blank (the light's current level) or a whole number from 0 to 100."]
+            }
+        }
+        fadeDuration = parseWholeNumber(json.fadeDuration)
+        if (fadeDuration == null || fadeDuration < FADE_MIN_DURATION_SECONDS || fadeDuration > FADE_MAX_DURATION_SECONDS) {
+            return [error: "Fade duration must be from ${FADE_MIN_DURATION_SECONDS} seconds to 24 hours."]
+        }
+        fadeSkipIf = (json.fadeSkipIf ?: "none").toString()
+        if (!(fadeSkipIf in ["none", "on", "off"])) {
+            return [error: "Unknown fade skip option '${fadeSkipIf}'."]
+        }
+    }
+
+    return [settings: [level: level, colorMode: colorMode, colorTemperature: colorTemperature, colorHex: colorHex,
+                       fadeEnabled: fadeEnabled, fadeStartLevel: fadeStartLevel, fadeDuration: fadeDuration,
+                       fadeSkipIf: fadeSkipIf]]
+}
+
+// Returns why a device can't use a schedule's color setting (e.g. "does not support color temperature"), or null
+private String getLightScheduleValidationError(Map schedule, dev) {
+    String colorMode = getColorMode(schedule)
+    if (colorMode == "none") return null
+    Map support = getLightColorSupport(dev)
+    if (colorMode == "ct" && !support.ct) return "does not support color temperature"
+    if (colorMode == "rgb" && !support.color) return "does not support color"
+    return null
+}
+
+// Hubitat's hue and saturation (both 0-100) for a hex color. Brightness comes from the level instead.
+private Map hexToHueSaturation(String hex) {
+    int r = Integer.parseInt(hex.substring(1, 3), 16)
+    int g = Integer.parseInt(hex.substring(3, 5), 16)
+    int b = Integer.parseInt(hex.substring(5, 7), 16)
+    int max = Math.max(r, Math.max(g, b))
+    int min = Math.min(r, Math.min(g, b))
+    double delta = max - min
+    double hueDegrees = 0
+    if (delta > 0) {
+        if (max == r) {
+            hueDegrees = 60 * (((g - b) / delta) % 6)
+        } else if (max == g) {
+            hueDegrees = 60 * (((b - r) / delta) + 2)
+        } else {
+            hueDegrees = 60 * (((r - g) / delta) + 4)
+        }
+    }
+    if (hueDegrees < 0) hueDegrees += 360
+    int hue = (int) Math.round(hueDegrees / 3.6)
+    if (hue >= 100) hue = 0
+    int saturation = max == 0 ? 0 : (int) Math.round(delta / max * 100)
+    return [hue: hue, saturation: saturation]
+}
+
+// The color part of a schedule, kept with a fade so later edits to the schedule don't change a running fade
+private Map getLightColorConfig(Map schedule) {
+    return [colorMode: getColorMode(schedule), colorTemperature: toIntOrNull(schedule?.colorTemperature), colorHex: schedule?.colorHex?.toString()]
+}
+
+// Sets a light's level, and its color when includeColor is set and the schedule has one.
+// Color temperature is sent before the level; a color is sent with the level in one setColor().
+private void sendLightLevel(dev, Map color, int level, boolean includeColor) {
+    // A level of 0 turns the light off, so there is no color to set
+    if (includeColor && level > 0 && color?.colorMode in ["ct", "rgb"]) {
+        String supportError = getLightScheduleValidationError(color, dev)
+        if (supportError) {
+            logWarn "$dev ${supportError}; setting only its level"
+        } else if (color.colorMode == "rgb" && color.colorHex) {
+            Map hueSat = hexToHueSaturation(color.colorHex.toString())
+            dev.setColor([hue: hueSat.hue, saturation: hueSat.saturation, level: level])
+            logDebug "$dev set to color ${color.colorHex} (hue ${hueSat.hue}, saturation ${hueSat.saturation}) at level $level"
+            return
+        } else if (color.colorMode == "ct" && color.colorTemperature != null) {
+            // Setting both at once keeps a light that is off from turning on at its old level first.
+            // Hubitat's Hue bridge driver ignores a level of 1 in this command, so 1 goes the other way.
+            def ctCommand = dev.supportedCommands?.find { it.name == "setColorTemperature" }
+            if (level > 1 && (ctCommand?.parameters?.size() ?: 0) >= 2) {
+                dev.setColorTemperature(color.colorTemperature, level)
+                logDebug "$dev set to ${color.colorTemperature}K at level $level"
+                return
+            }
+            // Otherwise the level first, then the color temperature
+            dev.setLevel(level)
+            dev.setColorTemperature(color.colorTemperature)
+            logDebug "$dev set to $level, then ${color.colorTemperature}K"
+            return
+        }
+    }
+    dev.setLevel(level)
+    logDebug "$dev set to $level"
+}
+
+// Runs a dimmer schedule that is "on": its color and level, or the start of its fade.
+// A restore (useFade false) goes straight to the schedule's final level.
+private void runDimmerSchedule(dev, Map schedule, boolean useFade) {
+    Integer level = toIntOrNull(schedule.desiredLevel)
+    if (level == null) {
+        logWarn "Skipping $dev - desired level is not set"
+        return
+    }
+    boolean fade = useFade && schedule.fadeEnabled == true && toIntOrNull(schedule.fadeDuration)
+    if (fade) {
+        // A skipped fade leaves the light, and any fade already running on it, as they are
+        String skipIf = getFadeSkipIf(schedule)
+        String switchState = dev.currentValue("switch")?.toString()
+        if (skipIf != "none" && switchState == skipIf) {
+            logDebug "Skipping the fade for $dev - it is already ${switchState}"
+            return
+        }
+    }
+    cancelFade(dev.id.toString())
+    if (fade) {
+        startFade(dev, schedule)
+        return
+    }
+    if (activateOnBeforeLevelBool) {
+        dev.on()
+        logDebug "$dev turned on"
+    }
+    sendLightLevel(dev, getLightColorConfig(schedule), level, true)
+}
+
+// Starts fading a light from the schedule's start level (or its current level) to the schedule's level.
+// The app sets the level in steps (see fadeStep), so it works with any dimmer.
+private void startFade(dev, Map schedule) {
+    String deviceId = dev.id.toString()
+    int to = toIntOrNull(schedule.desiredLevel) ?: 0
+    Integer startLevel = toIntOrNull(schedule.fadeStartLevel)
+    boolean isOn = dev.currentValue("switch")?.toString() == "on"
+    // An off light is at level 0, whatever its level attribute says
+    int from = startLevel != null ? startLevel : (isOn ? (toIntOrNull(dev.currentValue("level")) ?: 0) : 0)
+    int durationSeconds = toIntOrNull(schedule.fadeDuration)
+    long now = now()
+
+    Map fade = [
+            from       : from,
+            to         : to,
+            startedAt  : now,
+            durationMs : durationSeconds * 1000L,
+            lastLevel  : from,
+            prevLevel  : from,     // the level before lastLevel; a late level report may still show it
+            commandAt  : now,      // when the fade last set the level
+            onAt       : null,
+            colorDone  : false,
+            color      : getLightColorConfig(schedule)
+    ]
+
+    if (from > 0) {
+        if (activateOnBeforeLevelBool) dev.on()
+        sendLightLevel(dev, fade.color, from, true)
+        fade.colorDone = true
+        fade.onAt = now
+    } else if (startLevel != null && isOn) {
+        dev.off()  // an explicit start level of 0 starts the fade from off
+    }
+
+    Map fades = getFades()
+    fades[deviceId] = fade
+    setFades(fades)
+    subscribeToFade(dev)
+    logDebug "$dev fading from $from to $to over $durationSeconds seconds"
+    runIn(1, "fadeStep")
+}
+
+// Running fades by device id, kept in atomicState so each change is saved as soon as it is made
+// (state saves an execution's whole copy when it finishes)
+private Map getFades() {
+    Map fades = atomicState.fades
+    return fades != null ? new LinkedHashMap(fades) : [:]
+}
+
+private void setFades(Map fades) {
+    if (fades) atomicState.fades = fades
+    else atomicState.remove("fades")
+}
+
+private void removeFade(String deviceId) {
+    Map fades = getFades()
+    if (fades.remove(deviceId) != null) setFades(fades)
+}
+
+// Saves a step's progress, unless the fade was stopped or replaced while the step ran
+private void saveFadeProgress(String deviceId, Map fade) {
+    Map fades = getFades()
+    if (fades[deviceId]?.startedAt != fade.startedAt) return
+    fades[deviceId] = fade
+    setFades(fades)
+}
+
+// Switch and level reports during a fade show whether someone else changed the light
+// (see fadeSwitchHandler and fadeLevelHandler)
+private void subscribeToFade(dev) {
+    unsubscribeFromFade(dev)  // avoid a second subscription when a fade restarts
+    subscribe(dev, "switch", "fadeSwitchHandler")
+    subscribe(dev, "level", "fadeLevelHandler")
+}
+
+private void unsubscribeFromFade(dev) {
+    unsubscribe(dev, "switch", "fadeSwitchHandler")
+    unsubscribe(dev, "level", "fadeLevelHandler")
+}
+
+// Stops a fade when the light is turned off. The fade only turns a light off at its last step (a fade
+// to 0) or before it turns the light on (a start level of 0), so an "off" after it turned the light on
+// came from someone else.
+void fadeSwitchHandler(evt) {
+    if (evt.value?.toString() != "off") return
+    String deviceId = evt.device?.id?.toString()
+    Map fade = getFades()[deviceId]
+    if (!fade) {
+        unsubscribeFromFade(evt.device)
+        return
+    }
+    if (fade.onAt == null || (fade.lastLevel as int) == 0) return
+    logInfo "${evt.device} was turned off during its fade - fade stopped"
+    removeFade(deviceId)
+    unsubscribeFromFade(evt.device)
+}
+
+// After the fade turns a light on, its reports may show its old level for this long
+@Field static final long FADE_REPORT_GRACE_MS = 4000L
+// After the fade sets a level, a report of an earlier step may still arrive for this long
+@Field static final long FADE_STEP_REPORT_GRACE_MS = 2000L
+// How far a reported level may be from the level the fade set (drivers round levels differently)
+@Field static final int FADE_LEVEL_TOLERANCE = 2
+
+
+// Stops a fade when the light's level is changed by something other than the fade, e.g. a person
+// setting it from a switch, dashboard or another app. Reports of levels the fade has already set
+// (a slow or out of order report) are ignored.
+void fadeLevelHandler(evt) {
+    String deviceId = evt.device?.id?.toString()
+    Map fade = getFades()[deviceId]
+    if (!fade) {
+        unsubscribeFromFade(evt.device)
+        return
+    }
+    Integer reported = toIntOrNull(evt.value)
+    if (reported == null) return
+    long now = now()
+    if (fade.onAt == null) return  // the fade hasn't turned the light on yet
+    int from = fade.from as int
+    int last = fade.lastLevel as int
+    // A light the fade turns on may report its old level before the fade's level, so reports just after
+    // it turned on don't count. They are what the light settled at, though (see seenLevel).
+    if (now - (fade.onAt as long) < FADE_REPORT_GRACE_MS) {
+        fade.seenLevel = reported
+        saveFadeProgress(deviceId, fade)
+        return
+    }
+    // The level the light already showed: it isn't following every step (e.g. it has a minimum level)
+    if (reported == toIntOrNull(fade.seenLevel)) return
+
+    // The level the fade should be at by now (the latest step may not have reported yet)
+    int current = getFadeLevelAt(fade, now)
+    int prev = (fade.prevLevel != null ? fade.prevLevel : from) as int
+    // Outside the levels the fade has passed through so far
+    boolean outsideFade = reported < Math.min(from, current) - FADE_LEVEL_TOLERANCE ||
+            reported > Math.max(from, current) + FADE_LEVEL_TOLERANCE
+    // Back along the fade's path, behind its latest steps, once those steps have had time to report
+    boolean behindFade = reported < Math.min(prev, current) - FADE_LEVEL_TOLERANCE ||
+            reported > Math.max(prev, current) + FADE_LEVEL_TOLERANCE
+    boolean settled = now - ((fade.commandAt ?: fade.startedAt) as long) >= FADE_STEP_REPORT_GRACE_MS
+    if (outsideFade || (behindFade && settled)) {
+        logInfo "${evt.device} level changed to ${reported} during its fade (fade was at ${last}) - fade stopped"
+        removeFade(deviceId)
+        unsubscribeFromFade(evt.device)
+    }
+}
+
+private void cancelFade(String deviceId) {
+    if (getFades().containsKey(deviceId)) {
+        removeFade(deviceId)
+        logDebug "Fade for device $deviceId stopped"
+    }
+}
+
+// How far through its duration a fade is, from 0 to 1
+private double getFadeProgress(Map fade, long now) {
+    return Math.min(1.0d, Math.max(0.0d, (now - (fade.startedAt as long)) / (double) Math.max(1L, fade.durationMs as long)))
+}
+
+// The level a fade should be at by the given time
+private int getFadeLevelAt(Map fade, long now) {
+    return (int) Math.round((fade.from as int) + ((fade.to as int) - (fade.from as int)) * getFadeProgress(fade, now))
+}
+
+// Seconds between fade steps: about one level per step, within the min/max step limits
+private int getFadeStepSeconds(Map fade) {
+    int levels = Math.max(1, Math.abs((fade.to as int) - (fade.from as int)))
+    int seconds = (int) ((fade.durationMs as long) / 1000L / levels)
+    return Math.max(FADE_MIN_STEP_SECONDS, Math.min(FADE_MAX_STEP_SECONDS, seconds))
+}
+
+// Moves every fading light to where it should be by now, then schedules the next step.
+// The level comes from the elapsed time, so a late or missed step (e.g. while the app was
+// updated) catches up instead of stretching the fade.
+void fadeStep() {
+    Map fades = getFades()
+    if (!fades) return
+    long now = now()
+    Integer nextStep = null
+
+    fades.each { String deviceId, Map fade ->
+        def dev = findSelectedDevice(deviceId)
+        if (!dev || state.devices[deviceId]?.capability != "Dimmer") {
+            logDebug "Fade for device $deviceId stopped - device is no longer a selected dimmer"
+            removeFade(deviceId)
+            return
+        }
+        // Someone turned the light off during the fade (allowing time for the light to report it was turned on)
+        if (fade.onAt != null && (fade.lastLevel as int) > 0 && now - (fade.onAt as long) > FADE_REPORT_GRACE_MS &&
+                dev.currentValue("switch")?.toString() == "off") {
+            logInfo "$dev was turned off during its fade - fade stopped"
+            removeFade(deviceId)
+            unsubscribeFromFade(dev)
+            return
+        }
+
+        // Someone changed the level since the last step (a backup for fadeLevelHandler, which can't
+        // tell a change just after a step from a late report of that step)
+        Integer currentLevel = toIntOrNull(dev.currentValue("level"))
+        if (fade.onAt != null && currentLevel != null && now - (fade.onAt as long) >= FADE_REPORT_GRACE_MS &&
+                now - ((fade.commandAt ?: fade.startedAt) as long) >= FADE_STEP_REPORT_GRACE_MS) {
+            int last = fade.lastLevel as int
+            int prev = (fade.prevLevel != null ? fade.prevLevel : fade.from) as int
+            boolean offPath = currentLevel < Math.min(prev, last) - FADE_LEVEL_TOLERANCE || currentLevel > Math.max(prev, last) + FADE_LEVEL_TOLERANCE
+            // A level the light already showed at the last step isn't a change: some lights don't follow
+            // every step (e.g. a minimum level of 10 reports 10 for setLevel(1) to setLevel(10))
+            if (offPath && currentLevel != toIntOrNull(fade.seenLevel)) {
+                logInfo "$dev level changed to ${currentLevel} during its fade (fade was at ${last}) - fade stopped"
+                removeFade(deviceId)
+                unsubscribeFromFade(dev)
+                return
+            }
+        }
+        if (fade.onAt != null && currentLevel != null) fade.seenLevel = currentLevel
+
+        double progress = getFadeProgress(fade, now)
+        int level = getFadeLevelAt(fade, now)
+        if (level != (fade.lastLevel as int)) {
+            boolean includeColor = !fade.colorDone && level > 0
+            if (level > 0 && fade.onAt == null && activateOnBeforeLevelBool) dev.on()
+            sendLightLevel(dev, fade.color, level, includeColor)
+            fade.prevLevel = fade.lastLevel
+            fade.lastLevel = level
+            fade.commandAt = now
+            if (includeColor) fade.colorDone = true
+            if (level > 0 && fade.onAt == null) fade.onAt = now
+        }
+
+        if (progress >= 1.0d) {
+            logDebug "$dev finished fading to ${fade.to}"
+            removeFade(deviceId)
+            unsubscribeFromFade(dev)
+        } else {
+            saveFadeProgress(deviceId, fade)
+            int seconds = getFadeStepSeconds(fade)
+            nextStep = nextStep == null ? seconds : Math.min(nextStep, seconds)
+        }
+    }
+
+    if (nextStep != null) runIn(nextStep, "fadeStep")
+}
+
+// The second line of a dimmer's level cell, e.g. "2700K" or a color swatch, and the fade
+private String formatLightSettingsDetails(Map schedule) {
+    List<String> parts = []
+    String colorMode = getColorMode(schedule)
+    if (colorMode == "ct" && schedule.colorTemperature != null) {
+        parts << "<span style='font-size:12px;color:var(--sm-label, #616161)'>${toIntOrNull(schedule.colorTemperature)}K</span>"
+    } else if (colorMode == "rgb" && (schedule.colorHex?.toString() ==~ /#[0-9A-Fa-f]{6}/)) {
+        parts << "<span title='${schedule.colorHex}' style='display:inline-block;width:14px;height:14px;border-radius:50%;vertical-align:middle;border:1px solid var(--sm-border, #E0E0E0);background:${schedule.colorHex}'></span>"
+    }
+    if (schedule.fadeEnabled == true && toIntOrNull(schedule.fadeDuration)) {
+        Integer startLevel = toIntOrNull(schedule.fadeStartLevel)
+        String from = startLevel != null ? "from ${startLevel} " : ""
+        parts << "<span style='font-size:12px;color:var(--sm-label, #616161)'>fade ${from}${formatDuration(toIntOrNull(schedule.fadeDuration))}</span>"
+    }
+    return parts.join(" ")
+}
+
+// e.g. "45 sec", "30 min", "1 hr 30 min"
+private String formatDuration(int seconds) {
+    if (seconds < 60) return "${seconds} sec"
+    if (seconds % 60 != 0) return "${(int) (seconds / 60)} min ${seconds % 60} sec"
+    int minutes = (int) (seconds / 60)
+    if (minutes < 60) return "${minutes} min"
+    int hours = (int) (minutes / 60)
+    return minutes % 60 == 0 ? "${hours} hr" : "${hours} hr ${minutes % 60} min"
+}
+
 // If this schedule is linked to others (shares a linkGroup), mirror every field
 // from it onto its linked siblings on other devices, so multiple devices can be
 // driven by what is effectively one shared, editable schedule. Devices keep their
@@ -1112,6 +1716,14 @@ def copyScheduleToDevices() {
 
         if (sourceCapability == "Button") {
             String validationError = getButtonScheduleValidationError(sourceSchedule, targetDevice)
+            if (validationError) {
+                skippedTargets << [deviceId: targetId, device: targetName, reason: validationError]
+                return
+            }
+        }
+
+        if (sourceCapability == "Dimmer") {
+            String validationError = getLightScheduleValidationError(sourceSchedule, targetDevice)
             if (validationError) {
                 skippedTargets << [deviceId: targetId, device: targetName, reason: validationError]
                 return
@@ -1372,6 +1984,12 @@ String loadCSS() {
                 max-width: 400px;
                 width: 90%;
                 position: relative;
+                /* Tall popups (e.g. light settings with every option open) scroll inside; the title and buttons stay visible */
+                max-height: calc(100vh - 32px);
+                max-height: calc(100dvh - 32px);
+                box-sizing: border-box;
+                display: flex;
+                flex-direction: column;
             }
             .popup-title {
                 font-size: 18px;
@@ -1380,11 +1998,16 @@ String loadCSS() {
                 margin-bottom: 15px;
                 padding-bottom: 10px;
                 border-bottom: 1px solid var(--sm-border-light);
+                flex-shrink: 0;
             }
             .popup-content {
                 margin-bottom: 20px;
+                overflow-y: auto;
+                min-height: 0;
+                flex: 1 1 auto;
             }
             .popup-buttons {
+                flex-shrink: 0;
                 display: flex;
                 justify-content: flex-end;
                 gap: 10px;
@@ -2010,6 +2633,132 @@ String loadScript() {
                     .catch(error => {
                         console.error('Error fetching custom commands:', error);
                         showPopup('Custom Command', '<p style="color:var(--sm-error, #C62828)">Unable to load commands.</p>', null);
+                    });
+            }
+
+            // Dimmer popup: level, color (temperature or hue/saturation, when the device supports it) and fade
+            function lightSettingsPopup(deviceId, scheduleId) {
+                const url = '/apps/api/${app.id}/getLightSettings?access_token=${state.accessToken}' +
+                    '&deviceId=' + encodeURIComponent(deviceId) + '&scheduleId=' + encodeURIComponent(scheduleId) +
+                    '&_=' + Date.now();
+
+                fetch(url)
+                    .then(response => {
+                        if (!response.ok) throw new Error('Request failed with status ' + response.status);
+                        return response.json();
+                    })
+                    .then(result => {
+                        if (!result.success) {
+                            showPopup('Light Settings', '<p style="color:var(--sm-error, #C62828)">' + escapeHtml(result.error || 'Unable to load settings.') + '</p>', null);
+                            return;
+                        }
+                        const s = result.settings || {};
+                        const supports = result.supports || {};
+                        const help = (text) => '<p style="font-size:12px;color:var(--sm-help, #757575);margin:3px 0 0">' + text + '</p>';
+                        const row = 'margin-top:12px;text-align:left';
+
+                        let content = '<div style="text-align:left">';
+                        content += '<label class="popup-label">Level (0-100)</label>';
+                        content += '<input type="number" class="popup-input" id="lightLevel" min="0" max="100" step="1" value="' + escapeAttr(s.level) + '">';
+
+                        if (supports.ct || supports.color) {
+                            let colorMode = s.colorMode || 'none';
+                            if ((colorMode === 'ct' && !supports.ct) || (colorMode === 'rgb' && !supports.color)) colorMode = 'none';
+                            content += '<label class="popup-label" style="margin-top:4px">Color</label>';
+                            content += '<select class="popup-input" id="lightColorMode">';
+                            content += '<option value="none"' + (colorMode === 'none' ? ' selected' : '') + '>Don&#39;t change</option>';
+                            if (supports.ct) content += '<option value="ct"' + (colorMode === 'ct' ? ' selected' : '') + '>Color temperature</option>';
+                            if (supports.color) content += '<option value="rgb"' + (colorMode === 'rgb' ? ' selected' : '') + '>Color</option>';
+                            content += '</select>';
+                            content += '<div id="lightCtRow" style="display:none"><label class="popup-label">Color temperature (kelvin)</label>' +
+                                '<input type="number" class="popup-input" id="lightColorTemperature" min="1000" max="10000" step="1" value="' + escapeAttr(s.colorTemperature || 2700) + '">' +
+                                help('For example 2700 (warm white) to 6500 (daylight).') + '</div>';
+                            content += '<div id="lightRgbRow" style="display:none"><label class="popup-label">Color</label>' +
+                                '<input type="color" class="popup-input" id="lightColorHex" style="height:40px;padding:2px" value="' + escapeAttr((s.colorHex || '#FF8800').toLowerCase()) + '">' +
+                                help('The level sets the brightness.') + '</div>';
+                        } else {
+                            content += help('This device does not support color or color temperature.');
+                        }
+
+                        const fadeSeconds = Number(s.fadeDuration) || 0;
+                        const useMinutes = fadeSeconds === 0 || fadeSeconds % 60 === 0;
+                        const fadeValue = fadeSeconds === 0 ? '' : (useMinutes ? fadeSeconds / 60 : fadeSeconds);
+                        content += '<div style="' + row + ';border-top:1px solid var(--sm-border, #E0E0E0);padding-top:10px">' +
+                            '<label style="cursor:pointer;font-weight:500"><input type="checkbox" id="lightFadeEnabled" style="margin-right:8px"' + (s.fadeEnabled ? ' checked' : '') + '>Fade slowly to this level</label></div>';
+                        content += '<div id="lightFadeRow" style="display:none;margin-top:8px">';
+                        content += '<label class="popup-label">Start level (0-100)</label>';
+                        content += '<input type="number" class="popup-input" id="lightFadeStartLevel" min="0" max="100" step="1" placeholder="Current level" value="' + escapeAttr(s.fadeStartLevel == null ? '' : s.fadeStartLevel) + '">';
+                        content += help('Leave blank to start from the light&#39;s current level (0 if it is off). Use a level of 0 to fade out and turn off.');
+                        content += '<label class="popup-label" style="margin-top:8px">Fade over</label>';
+                        content += '<div style="display:flex;gap:8px"><input type="number" class="popup-input" id="lightFadeDuration" min="1" step="1" value="' + escapeAttr(fadeValue) + '">';
+                        content += '<select class="popup-input" id="lightFadeUnit" style="width:auto"><option value="60"' + (useMinutes ? ' selected' : '') + '>minutes</option><option value="1"' + (useMinutes ? '' : ' selected') + '>seconds</option></select></div>';
+                        content += help('The light steps toward the level about once per level change (every 3 to 60 seconds). Turning the light off, changing its level, or another schedule for it running, stops the fade.');
+                        const skipIf = s.fadeSkipIf || 'none';
+                        content += '<label class="popup-label" style="margin-top:8px">If the light is already on or off</label>';
+                        content += '<select class="popup-input" id="lightFadeSkipIf">' +
+                            '<option value="none"' + (skipIf === 'none' ? ' selected' : '') + '>Always fade</option>' +
+                            '<option value="on"' + (skipIf === 'on' ? ' selected' : '') + '>Skip the fade if the light is already on</option>' +
+                            '<option value="off"' + (skipIf === 'off' ? ' selected' : '') + '>Skip the fade if the light is already off</option>' +
+                            '</select>';
+                        content += help('A skipped fade leaves the light as it is.');
+                        content += '</div>';
+                        content += '<p id="lightSettingsError" style="color:var(--sm-error, #C62828);font-size:13px;margin-top:8px;display:none"></p>';
+                        content += '</div>';
+
+                        const popup = showPopup('Light Settings for ' + (result.device || 'Device'), content, (popupEl) => {
+                            const errorEl = popupEl.querySelector('#lightSettingsError');
+                            const modeEl = popupEl.querySelector('#lightColorMode');
+                            const fadeEnabled = popupEl.querySelector('#lightFadeEnabled').checked;
+                            const durationText = popupEl.querySelector('#lightFadeDuration').value;
+                            const unit = Number(popupEl.querySelector('#lightFadeUnit').value);
+                            const data = {
+                                deviceId: deviceId,
+                                scheduleId: scheduleId,
+                                level: popupEl.querySelector('#lightLevel').value,
+                                colorMode: modeEl ? modeEl.value : 'none',
+                                colorTemperature: popupEl.querySelector('#lightColorTemperature') ? popupEl.querySelector('#lightColorTemperature').value : null,
+                                colorHex: popupEl.querySelector('#lightColorHex') ? popupEl.querySelector('#lightColorHex').value : null,
+                                fadeEnabled: fadeEnabled,
+                                fadeStartLevel: popupEl.querySelector('#lightFadeStartLevel').value,
+                                fadeDuration: durationText === '' ? '' : String(Math.round(Number(durationText) * unit)),
+                                fadeSkipIf: popupEl.querySelector('#lightFadeSkipIf').value
+                            };
+
+                            var xhr = new XMLHttpRequest();
+                            xhr.open('POST', '/apps/api/${app.id}/updateLightSettings?access_token=${state.accessToken}', true);
+                            xhr.setRequestHeader('Content-Type', 'application/json');
+                            xhr.onreadystatechange = function() {
+                                if (xhr.readyState !== 4) return;
+                                let response = null;
+                                try { response = JSON.parse(xhr.responseText); } catch (e) { response = null; }
+                                if (xhr.status === 200 && response && response.success) {
+                                    hidePopup();
+                                    refreshScheduleTable();
+                                } else {
+                                    errorEl.textContent = (response && response.error) ? response.error : 'Unable to save settings.';
+                                    errorEl.style.display = 'block';
+                                }
+                            };
+                            xhr.send(JSON.stringify(data));
+                        });
+
+                        const updateRows = () => {
+                            const modeEl = popup.querySelector('#lightColorMode');
+                            const mode = modeEl ? modeEl.value : 'none';
+                            const ctRow = popup.querySelector('#lightCtRow');
+                            const rgbRow = popup.querySelector('#lightRgbRow');
+                            if (ctRow) ctRow.style.display = mode === 'ct' ? 'block' : 'none';
+                            if (rgbRow) rgbRow.style.display = mode === 'rgb' ? 'block' : 'none';
+                            popup.querySelector('#lightFadeRow').style.display = popup.querySelector('#lightFadeEnabled').checked ? 'block' : 'none';
+                        };
+                        const modeSelect = popup.querySelector('#lightColorMode');
+                        if (modeSelect) modeSelect.addEventListener('change', updateRows);
+                        popup.querySelector('#lightFadeEnabled').addEventListener('change', updateRows);
+                        updateRows();
+                    })
+                    .catch(error => {
+                        console.error('Error fetching light settings:', error);
+                        showPopup('Light Settings', '<p style="color:var(--sm-error, #C62828)">Unable to load light settings.</p>', null);
                     });
             }
 
@@ -2787,6 +3536,12 @@ String renderScheduleTableMarkup() {
                 // Shades use a direct 0-100 position instead of on/off state.
                 desiredStateButton = "<span style='color:#2196F3;font-weight:bold'>Position</span>"
                 desiredLevelButton = buttonLink("desiredLevel|$deviceAndScheduleId|Shade", schedule.desiredLevel.toString(), "var(--sm-level, MediumBlue)")
+            } else if (state.devices["$dev.id"].capability == "Dimmer") {
+                desiredStateButton = buttonLink("desiredState|$deviceAndScheduleId", schedule.desiredState, "${schedule.desiredState == "on" ? "green" : "red"}", "15px; font-weight:bold")
+                // Level, color and fade are set in one popup; the cell shows the level with the color and fade below it
+                String lightDetails = formatLightSettingsDetails(schedule)
+                String lightLabel = "<span style='color:var(--sm-level, MediumBlue)'>${schedule.desiredLevel}</span>" + (lightDetails ? "<br>${lightDetails}" : "")
+                desiredLevelButton = popupCell("lightSettings|${deviceAndScheduleId}", """lightSettingsPopup("${dev.id}","${scheduleId}")""", lightLabel)
             } else {
                 desiredStateButton = buttonLink("desiredState|$deviceAndScheduleId", schedule.desiredState, "${schedule.desiredState == "on" ? "green" : "red"}", "15px; font-weight:bold")
                 desiredLevelButton = buttonLink("desiredLevel|$deviceAndScheduleId|${deviceCapability}", schedule.desiredLevel.toString(), "var(--sm-level, MediumBlue)")
@@ -2873,7 +3628,7 @@ String renderScheduleTableMarkup() {
             boolean isShade = state.devices["$dev.id"].capability == "Shade"
             boolean showDesiredLevel = isShade || !(state.devices["$dev.id"].capability in ["Switch", "Button", "Custom"] || (schedule.desiredState && schedule.desiredState == "off"))
             if (showDesiredLevel) {
-                String levelTitle = isShade ? "Click to set shade position (0=closed, 100=open)" : "Click to set dimmer level"
+                String levelTitle = isShade ? "Click to set shade position (0=closed, 100=open)" : "Click to set the dimmer level, color and fade"
                 str += "<td ${onlyRunWhenNotAlreadySetBool ? tdAttr : tdAttrRight} style='font-weight:bold' title='${levelTitle}'>$desiredLevelButton</td>"
             } else {
                 if (!(state.devices["$dev.id"].capability in ["Dimmer", "Shade"])) {
@@ -3018,24 +3773,130 @@ private String getLinkGroupDisplayLabel(int index) {
 // unavailable (for example while settings are being edited or after device removal).
 // Treat that as a failed condition instead of dereferencing a null device.
 private boolean activationSwitchConditionMet() {
-    if (!switchActivationBool) return true
+    return getActivationSwitchProblem() == null
+}
 
-    if (!activationSwitch) {
+// Why the activation switches don't allow schedules to run (e.g. "Morning Swim is off instead of on"),
+// or null when every selected switch is in its required state (or the option is off).
+// Each switch's state is the bool activationSwitchOn_<id>: true or unset means on, false means off.
+private String getActivationSwitchProblem() {
+    if (!switchActivationBool) return null
+
+    migrateActivationSwitchStates()
+    List switches = getActivationSwitches()
+    if (!switches) {
         logWarn "Activation switch condition is enabled, but no activation switch is available"
-        return false
+        return "no activation switch is available"
     }
-    if (!activationSwitchOnOff) {
-        logWarn "Activation switch condition is enabled, but no required on/off state is selected"
-        return false
+    for (def dev : switches) {
+        String required = settings["activationSwitchOn_${dev.id}"] == false ? "off" : "on"
+        String currentState = dev.currentValue("switch")?.toString()
+        if (currentState == null) {
+            logWarn "Activation switch ${dev} did not report a current switch state"
+            return "${dev} did not report a switch state".toString()
+        }
+        if (currentState != required) {
+            return "${dev} is ${currentState} instead of ${required}".toString()
+        }
     }
+    return null
+}
 
-    String currentState = activationSwitch.currentValue("switch")?.toString()
-    if (currentState == null) {
-        logWarn "Activation switch ${activationSwitch} did not report a current switch state"
-        return false
-    }
+// activationSwitch was a single device before 3.9.0; it may still hold one device instead of a list
+private List getActivationSwitches() {
+    def selected = settings.activationSwitch
+    if (selected == null) return []
+    return (selected instanceof Collection) ? (selected as List).findAll { it != null } : [selected]
+}
 
-    return currentState == activationSwitchOnOff.toString()
+// Before 3.9.0 there was one switch, with its required state in the enum activationSwitchOnOff. Copies that
+// state to the switch's on/off toggle, once. activationSwitchOnOff is left in place so the older code still works.
+private void migrateActivationSwitchStates() {
+    if (state.activationSwitchesMigrated) return
+    if (activationSwitchOnOff) {
+        getActivationSwitches().each { dev ->
+            String name = "activationSwitchOn_${dev.id}"
+            if (settings[name] == null) app.updateSetting(name, [value: activationSwitchOnOff.toString() == "on", type: "bool"])
+        }
+    }
+    state.activationSwitchesMigrated = true
+}
+
+// Drops the on/off toggles of switches that are no longer selected
+private void removeUnusedActivationSwitchStates() {
+    Set<String> keep = getActivationSwitches().collect { "activationSwitchOn_${it.id}".toString() } as Set
+    settings.keySet().findAll { it.startsWith("activationSwitchOn_") && !keep.contains(it) }.each { app.removeSetting(it) }
+}
+
+@Field static final List<String> TIME_WINDOW_TYPES = ["Time", "Sunrise", "Sunset"]
+
+// Why schedules can't run now because of the time window (e.g. "08:15 is outside 05:00-07:24"),
+// or null when it is inside the window (or the option is off). The start is included, the end isn't.
+private String getTimeWindowProblem() {
+    if (!timeWindowBool) return null
+    Map window = getTimeWindow()
+    if (window.problem) {
+        logWarn "Time window is enabled, but ${window.problem}"
+        return window.problem.toString()
+    }
+    int now = getMinuteOfDay(new Date())
+    if (isMinuteInTimeWindow(now, window)) return null
+    return "${formatMinuteOfDay(now)} is outside ${formatMinuteOfDay(window.start)}-${formatMinuteOfDay(window.end)}".toString()
+}
+
+// Today's time window as [start, end] minutes after midnight, or [problem: why it can't be worked out]
+private Map getTimeWindow() {
+    Map sun = getSunriseAndSunset()
+    Map ends = [:]
+    for (Map end : [[key: "start", type: timeWindowStartType, time: timeWindowStart, offset: timeWindowStartOffset],
+                    [key: "end", type: timeWindowEndType, time: timeWindowEnd, offset: timeWindowEndOffset]]) {
+        String kind = (end.type ?: "Time").toString()
+        if (kind == "Sunrise" || kind == "Sunset") {
+            Date sunTime = kind == "Sunrise" ? sun?.sunrise : sun?.sunset
+            if (sunTime == null) return [problem: "there is no ${kind.toLowerCase()} today for the time window's ${end.key}".toString()]
+            int minute = getMinuteOfDay(sunTime) + (toIntOrNull(end.offset) ?: 0)
+            ends[end.key] = ((minute % 1440) + 1440) % 1440
+        } else {
+            Integer minute = getMinuteOfTimeInput(end.time)
+            if (minute == null) return [problem: "the time window's ${end.key} time is not set".toString()]
+            ends[end.key] = minute
+        }
+    }
+    return ends
+}
+
+private static boolean isMinuteInTimeWindow(int minute, Map window) {
+    int start = window.start as int
+    int end = window.end as int
+    if (start == end) return true                                // same start and end: all day
+    if (start < end) return minute >= start && minute < end
+    return minute >= start || minute < end                       // overnight window
+}
+
+// The clock time a time input was set to, as minutes after midnight. Read from the text
+// ("2026-07-10T05:00:00.000-0700" -> 300) because the stored UTC offset is the one from the day it was saved,
+// so converting it to a moment would move the time by an hour after a daylight saving change.
+private static Integer getMinuteOfTimeInput(value) {
+    def match = (value?.toString() ?: "") =~ /T(\d{2}):(\d{2})/
+    if (!match.find()) return null
+    return (match.group(1) as int) * 60 + (match.group(2) as int)
+}
+
+// Whether a schedule run at this moment falls inside the time window (always true when the option is off)
+private boolean isRunTimeInTimeWindow(Date runTime) {
+    if (!timeWindowBool || runTime == null) return true
+    Map window = getTimeWindow()
+    return window.problem ? false : isMinuteInTimeWindow(getMinuteOfDay(runTime), window)
+}
+
+private int getMinuteOfDay(Date date) {
+    Calendar calendar = Calendar.getInstance(location.timeZone)
+    calendar.setTime(date)
+    return calendar.get(Calendar.HOUR_OF_DAY) * 60 + calendar.get(Calendar.MINUTE)
+}
+
+private static String formatMinuteOfDay(int minute) {
+    return String.format("%02d:%02d", (int) (minute / 60), minute % 60)
 }
 
 void switchHandler(data) {
@@ -3074,6 +3935,11 @@ void switchHandler(data) {
 
     if ((modeBool && mode != null && mode.contains(location.mode)) || !modeBool || mode == null) {
         if (activationSwitchConditionMet()) {
+            String windowProblem = getTimeWindowProblem()
+            if (windowProblem) {
+                logDebug "Outside the time window ($windowProblem), skipping run for Device: $device; schedule: $schedule"
+                return
+            }
             if (!schedule.pause) { // If schedule is paused it should never be scheduled anyway. We'll still check.
                 // Check to make sure the date is correct if we're using Hub Variables
                 def effectiveConfig = getEffectiveTimeConfig(schedule).config
@@ -3128,6 +3994,11 @@ void switchHandler(data) {
                             }
                         }
                     }
+                    // This run takes over from any fade still running on the device. A dimmer schedule that is "on"
+                    // cancels it in runDimmerSchedule, only when it changes the light (not when its fade is skipped).
+                    if (!(deviceConfig.capability == "Dimmer" && schedule.desiredState == "on")) {
+                        cancelFade(deviceId)
+                    }
                     if (deviceConfig.capability == "Button") {
                         ensureButtonScheduleDefaults(schedule, device)
                         String validationError = getButtonScheduleValidationError(schedule, device)
@@ -3165,12 +4036,7 @@ void switchHandler(data) {
                         logDebug "$device shade position set to $schedule.desiredLevel%"
                     } else if (schedule.desiredState == "on") {
                         if (deviceConfig.capability == "Dimmer") {
-                            if (activateOnBeforeLevelBool) {
-                                device.on()
-                                logDebug "$device turned on"
-                            }
-                            device.setLevel(schedule.desiredLevel)
-                            logDebug "$device set to $schedule.desiredLevel"
+                            runDimmerSchedule(device, schedule, true)
                         } else {
                             device.on()
                             logDebug "$device turned on"
@@ -3187,8 +4053,7 @@ void switchHandler(data) {
                 logDebug "Schedule is paused, skipping run for Device: $device; schedule: $schedule"
             }
         } else {
-            String activationState = activationSwitch?.currentValue("switch")?.toString() ?: "unavailable"
-            logDebug "Switch $activationSwitch is $activationState instead of $activationSwitchOnOff, skipping run for Device: $device; schedule: $schedule"
+            logDebug "Activation switches not set (${getActivationSwitchProblem()}), skipping run for Device: $device; schedule: $schedule"
         }
     } else {
         logDebug "Mode of $location.mode is not one of $mode, skipping run for Device: $device; schedule: $schedule"
@@ -3396,6 +4261,12 @@ def handleHubBootUp(evt) {
             return
         }
 
+        String windowProblem = getTimeWindowProblem()
+        if (windowProblem) {
+            logDebug "Restore after boot skipped - ${windowProblem}"
+            return
+        }
+
         logDebug "Restore after boot enabled - restoring device states"
         restoreState()
     } else {
@@ -3421,8 +4292,7 @@ def handleModeChange(evt) {
     }
 
     if (!activationSwitchConditionMet()) {
-        String activationState = activationSwitch?.currentValue("switch")?.toString() ?: "unavailable"
-        logDebug "Mode change handling skipped - activation switch condition not met - ${activationState} is not ${activationSwitchOnOff}"
+        logDebug "Mode change handling skipped - activation switch condition not met - ${getActivationSwitchProblem()}"
         return
     }
 
@@ -3447,6 +4317,11 @@ def handleModeChange(evt) {
         // A previous mode that is unknown (e.g. just after an update) is treated as unselected, so restore still happens
         if (restoreOnlyFromUnselectedModeBool && previousMode && selectedModes.contains(previousMode)) {
             logDebug "Mode change ${previousMode} -> ${currentMode} is between selected modes - restore skipped"
+            return
+        }
+        String windowProblem = getTimeWindowProblem()
+        if (windowProblem) {
+            logDebug "Mode ${currentMode} is selected, but restore skipped - ${windowProblem}"
             return
         }
         logDebug "Mode ${currentMode} is selected - restoring devices to latest schedule"
@@ -3521,6 +4396,11 @@ private restoreState(shouldUpdate = false) {
                 }
 
                 logDebug "previousRun for ${schedule.cron} is $previousRun"
+                // A run outside the time window was skipped, so it doesn't count as the device's latest schedule
+                if (!isRunTimeInTimeWindow(previousRun)) {
+                    logDebug "Not restoring from ${schedule.cron}: its last run at $previousRun was outside the time window"
+                    return
+                }
                 if (!mostRecentScheduleTime || previousRun > mostRecentScheduleTime) {
                     mostRecentScheduleTime = previousRun
                     mostRecentSchedule = schedule
@@ -3541,6 +4421,12 @@ private restoreState(shouldUpdate = false) {
                 if (!mostRecentSchedule.restore) {
                     logDebug "Skipping restore for $dev - restore at boot not enabled for this schedule"
                     return
+                }
+
+                // A restore replaces any fade still running on the device. A dimmer restore that is "on"
+                // cancels it in runDimmerSchedule, only when it sets the level (not when it is skipped).
+                if (!(deviceConfig.capability == "Dimmer" && mostRecentSchedule.desiredState == "on")) {
+                    cancelFade(dev.id.toString())
                 }
 
                 // Do not suppress a valid restore command merely because the current
@@ -3632,10 +4518,8 @@ private restoreState(shouldUpdate = false) {
                                 }
                             }
                             if (!skipRestore) {
-                                if (activateOnBeforeLevelBool) {
-                                    dev.on()
-                                }
-                                dev.setLevel(desiredLevel)
+                                // Restores go straight to the schedule's level (and color) without fading
+                                runDimmerSchedule(dev, mostRecentSchedule, false)
                                 logDebug "$dev restored to brightness level $desiredLevel"
                             }
                         }
@@ -3655,6 +4539,7 @@ private restoreState(shouldUpdate = false) {
 }
 
 private void turnOffDevicesForModeRestriction() {
+    atomicState.remove("fades")
     getSelectedDevices().each { dev ->
         def deviceConfig = state.devices[dev.id]
 
@@ -3950,6 +4835,13 @@ static LinkedHashMap<String, Object> generateDefaultSchedule() {
             doorAction     : "close",     // For garage door/gate devices: "open" or "close"
             customCommand  : null,        // For custom command devices: name of the device command to run
             customArgs     : [],          // For custom command devices: parameter values as entered (converted when run)
+            colorMode      : "none",      // For dimmers: "none", "ct" (colorTemperature) or "rgb" (colorHex)
+            colorTemperature: null,       // For dimmers: kelvin, when colorMode is "ct"
+            colorHex       : null,        // For dimmers: "#RRGGBB", when colorMode is "rgb"
+            fadeEnabled    : false,       // For dimmers: fade from fadeStartLevel (null = current level) to desiredLevel
+            fadeStartLevel : null,
+            fadeDuration   : null,        // For dimmers: fade length in seconds
+            fadeSkipIf     : "none",      // For dimmers: "on"/"off" leaves the light alone instead of fading if it is already on/off
             restore        : true,
             earlierLater   : "select",
             skipComparison : "select",
@@ -4150,6 +5042,11 @@ void logDebug(msg) {
     }
 }
 
+// Always logged: things a user would want to know without debug logging, e.g. why a fade stopped
+void logInfo(msg) {
+    log.info("${app.label} - $msg")
+}
+
 void logWarn(msg) {
     if (logEnableBool) {
         log.warn("${app.label} - $msg")
@@ -4213,7 +5110,19 @@ void initialize() {
 
     if (pauseBool) {
         logDebug "All schedules have been manually paused. Will skip scheduling"
+        atomicState.remove("fades")
         return
+    }
+
+    // updated() unschedules everything, including a fade's next step and its level subscription;
+    // pick up any fade still running
+    Map fades = getFades()
+    if (fades) {
+        fades.keySet().each { String deviceId ->
+            def dev = findSelectedDevice(deviceId)
+            if (dev) subscribeToFade(dev)
+        }
+        runIn(1, "fadeStep")
     }
 
     logDebug state.devices
@@ -4351,6 +5260,7 @@ def updated() {  // runs every 'Done' on already installed app
     unsubscribe()
     unschedule()  // cancels all (or one) scheduled jobs including runIn, switchHandler, refreshVariables
     removeAllInUseGlobalVar()  // remove all in use global Hub Variables
+    removeUnusedActivationSwitchStates()
     refreshVariables()
     buildCron()  // build schedules
     initialize()  // set schedules and subscribes

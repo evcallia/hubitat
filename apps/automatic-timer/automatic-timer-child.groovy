@@ -40,6 +40,7 @@
  *  1.1.0 - 2024-10-09 - Add capability for button to reset the timer for the "main" switch
  *                     - Fix logsEnabled bug where it always logged regardless of setting
  *                     - Add expandable sections for various settings groups
+ *  1.1.1 - 2026-12-10 - Listed under Automations instead of Apps (Hubitat 2.5 and later)
  *
  */
 

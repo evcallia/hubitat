@@ -38,6 +38,7 @@
  *  Changelog:
  *
  *  1.0 - Initial release
+ *  3.9.0 - 2026-12-10 - Listed under Automations instead of Apps (Hubitat 2.5 and later)
  *
  */
 
@@ -49,6 +50,8 @@ definition(
         installOnOpen: true,
         description: "Configure schedules for devices - Parent",
         category: "Control",
+        // Hubitat 2.5+ sorts apps into the Apps, Automations and Integrations menus by this value
+        menu: "Automations",
         iconUrl: "",
         iconX2Url: ""
 )

@@ -16,6 +16,9 @@ const SW = cfg.switch;
 const BTN = cfg.button;
 const LOCK = cfg.lock;
 const DOOR = cfg.door;
+const RGBW = cfg.rgbw;
+const DIM = cfg.dimmer;
+const CT = cfg.ct;
 const SRC = path.join(__dirname, '..', '..', 'schedule-manager-child.groovy');
 
 // Extract loadScript()'s GString and resolve the Groovy interpolations it uses.
@@ -52,7 +55,7 @@ async function waitFor(fn, ms = 8000) {
   // Fixtures: A, B and the virtual switch are Custom; B has a saved map-ENUM command. The switch
   // (the only device here with a type button) has a schedule linked to A, so its type button
   // asks for confirmation before unlinking.
-  await postJson('testReset', { devices: { [A]: 'Custom', [B]: 'Custom', [SW]: 'Custom', [BTN]: 'Button', [LOCK]: 'Lock', [DOOR]: 'Door' } });
+  await postJson('testReset', { devices: { [A]: 'Custom', [B]: 'Custom', [SW]: 'Custom', [BTN]: 'Button', [LOCK]: 'Lock', [DOOR]: 'Door', [RGBW]: 'Dimmer', [DIM]: 'Dimmer', [CT]: 'Dimmer' } });
   const st = await getJson('testState');
   const sidA = Object.keys(st[A].schedules)[0];
   const sidB = Object.keys(st[B].schedules)[0];
@@ -207,6 +210,82 @@ async function waitFor(fn, ms = 8000) {
   check('skipped targets shown in a popup, not an alert', skipped && /: does not support the 'setMode' command/.test(skipped.textContent) &&
     skipped.querySelector('.popup-title').innerText === 'Some targets were skipped', skipped && skipped.textContent);
   check('skipped popup has only a Close button', skipped && !skipped.querySelector('.popup-btn-primary'));
+
+  console.log('[light]');
+  window.hidePopup();
+  await waitFor(() => !doc.querySelector('.popup-overlay'), 2000);
+  const sidRGBW = Object.keys(st[RGBW].schedules)[0];
+  const sidDIM = Object.keys(st[DIM].schedules)[0];
+  const sidCT = Object.keys(st[CT].schedules)[0];
+  check('page script defines lightSettingsPopup', typeof window.lightSettingsPopup === 'function');
+  const lightCell = doc.getElementById(`lightSettings|${RGBW}|${sidRGBW}`);
+  check('dimmer level cell is a popup link', !!lightCell && lightCell.textContent.trim() === '100', lightCell && lightCell.textContent);
+  lightCell.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const levelInput = await waitFor(() => doc.querySelector('#lightLevel'));
+  check('clicking the cell opens the light popup with the level', levelInput && levelInput.value === '100', levelInput && levelInput.value);
+  const modeSel = doc.querySelector('#lightColorMode');
+  check('color light offers no change / CT / color', modeSel && JSON.stringify(Array.from(modeSel.options).map(o => o.value)) === '["none","ct","rgb"]',
+    modeSel && Array.from(modeSel.options).map(o => o.value));
+  const shown = (id) => doc.querySelector(id) && doc.querySelector(id).style.display !== 'none';
+  check('color rows and fade row start hidden', !shown('#lightCtRow') && !shown('#lightRgbRow') && !shown('#lightFadeRow'));
+  modeSel.value = 'ct';
+  modeSel.dispatchEvent(new window.Event('change'));
+  check('choosing color temperature shows the kelvin input', shown('#lightCtRow') && !shown('#lightRgbRow'));
+  modeSel.value = 'rgb';
+  modeSel.dispatchEvent(new window.Event('change'));
+  check('choosing color shows the color picker', shown('#lightRgbRow') && !shown('#lightCtRow') && doc.querySelector('#lightColorHex').type === 'color');
+  const fadeBox = doc.querySelector('#lightFadeEnabled');
+  fadeBox.checked = true;
+  fadeBox.dispatchEvent(new window.Event('change'));
+  check('fade checkbox shows start level and duration', shown('#lightFadeRow'));
+
+  levelInput.value = '150';
+  submit();
+  const lightErr = await waitFor(() => { const e = doc.querySelector('#lightSettingsError'); return e && e.style.display === 'block' ? e : null; });
+  check('invalid level shows inline error, popup stays open', lightErr && /Level must be/.test(lightErr.textContent), lightErr && lightErr.textContent);
+
+  levelInput.value = '45';
+  modeSel.value = 'ct';
+  modeSel.dispatchEvent(new window.Event('change'));
+  doc.querySelector('#lightColorTemperature').value = '3000';
+  doc.querySelector('#lightFadeStartLevel').value = '5';
+  doc.querySelector('#lightFadeDuration').value = '2';
+  doc.querySelector('#lightFadeUnit').value = '60';
+  check('skip option defaults to always fade', doc.querySelector('#lightFadeSkipIf').value === 'none');
+  doc.querySelector('#lightFadeSkipIf').value = 'on';
+  submit();
+  check('submit refreshes the table with color and fade', await waitFor(() => /3000K/.test(tableText()) && /fade from 5 2 min/.test(tableText())), tableText().slice(0, 400));
+  const savedLight = (await getJson('testState'))[RGBW].schedules[sidRGBW];
+  check('light settings saved on the hub', savedLight.desiredLevel === 45 && savedLight.colorMode === 'ct' && savedLight.colorTemperature === 3000 &&
+    savedLight.fadeEnabled === true && savedLight.fadeStartLevel === 5 && savedLight.fadeDuration === 120 && savedLight.fadeSkipIf === 'on', savedLight);
+  await waitFor(() => !doc.querySelector('.popup-overlay'), 2000);
+
+  window.lightSettingsPopup(RGBW, sidRGBW);
+  await waitFor(() => doc.querySelector('#lightLevel'));
+  check('popup reopens with the saved settings', doc.querySelector('#lightColorMode').value === 'ct' && doc.querySelector('#lightColorTemperature').value === '3000' &&
+    doc.querySelector('#lightFadeEnabled').checked && shown('#lightFadeRow') && doc.querySelector('#lightFadeDuration').value === '2' &&
+    doc.querySelector('#lightFadeUnit').value === '60' && doc.querySelector('#lightFadeStartLevel').value === '5' &&
+    doc.querySelector('#lightFadeSkipIf').value === 'on');
+  doc.querySelector('#lightColorMode').value = 'rgb';
+  doc.querySelector('#lightColorMode').dispatchEvent(new window.Event('change'));
+  doc.querySelector('#lightColorHex').value = '#00ff00';
+  doc.querySelector('#lightFadeDuration').value = '90';
+  doc.querySelector('#lightFadeUnit').value = '1';
+  submit();
+  check('color saved and shown as a swatch', await waitFor(() => doc.getElementById('schedule-table-wrapper').innerHTML.includes('background:#00FF00')));
+  const savedColor = (await getJson('testState'))[RGBW].schedules[sidRGBW];
+  check('color and seconds duration saved', savedColor.colorMode === 'rgb' && savedColor.colorHex === '#00FF00' && savedColor.fadeDuration === 90, savedColor);
+  await waitFor(() => !doc.querySelector('.popup-overlay'), 2000);
+
+  window.lightSettingsPopup(DIM, sidDIM);
+  await waitFor(() => doc.querySelector('#lightLevel'));
+  check('plain dimmer popup has no color choice', !doc.querySelector('#lightColorMode') && /does not support color/.test(doc.querySelector('.popup-overlay').textContent));
+  window.hidePopup();
+  await waitFor(() => !doc.querySelector('.popup-overlay'), 2000);
+  window.lightSettingsPopup(CT, sidCT);
+  await waitFor(() => doc.querySelector('#lightColorMode'));
+  check('CT light offers no change / CT only', JSON.stringify(Array.from(doc.querySelector('#lightColorMode').options).map(o => o.value)) === '["none","ct"]');
+  window.hidePopup();
 
   const failed = results.filter(r => !r[1]);
   console.log(`\n${results.length - failed.length}/${results.length} passed`);
