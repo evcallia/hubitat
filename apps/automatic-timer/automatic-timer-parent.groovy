@@ -48,6 +48,8 @@ definition(
         description: "Automatically turn switch on/off after set amount of time. Includes various configurations for " +
                 "override switches which prevent timer from running.",
         category: "Convenience",
+        // Hubitat 2.5+ sorts apps into the Apps, Automations and Integrations menus by this value
+        menu: "Automations",
         iconUrl: "",
         iconX2Url: "",
         iconX3Url: "",
