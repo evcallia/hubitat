@@ -9,8 +9,10 @@ Groovy apps for Hubitat Elevation, distributed through Hubitat Package Manager (
 ## Releasing an update (Hubitat Package Manager)
 
 Users install and update these apps through HPM. HPM reads each app folder's `hpm-packageManifest.json`
-(listed in `hpm-repository.json`) and offers an update when `version` changes; it then downloads the code from
-the `location` URLs on `main`. A release is therefore a merge to `main` with these updated together:
+(listed in `hpm-repository.json`) from `main` and offers an update when `version` changes; it then downloads the code
+from the manifest's `location` URLs. Those point at files attached to the package's GitHub release (tag
+`<Package_Name>_v<version>`, e.g. `Schedule_Manager_v3.9.0`), so GitHub counts downloads per release. A release is
+therefore a GitHub release plus a merge to `main` with these updated together:
 
 1. **Version number**: semantic versioning, `MAJOR.MINOR.PATCH`:
    - MAJOR: major rewrites or breaking changes (e.g. settings reset or behavior users must react to)
@@ -18,8 +20,9 @@ the `location` URLs on `main`. A release is therefore a merge to `main` with the
    - PATCH: bug fixes only
 2. **`hpm-packageManifest.json`** in the app folder: normally only `version` and `releaseNotes` change. `releaseNotes`
    is a single-line JSON string with a `\n` before each line, e.g.
-   `"- Add X\n- Bug fix for Y"`. It replaces the previous release's notes; it isn't appended to them. Leave the other
-   fields (ids, `location`s, `dateReleased`) alone unless a release specifically needs them changed.
+   `"- Add X\n- Bug fix for Y"`. It replaces the previous release's notes; it isn't appended to them. The `location`s
+   are set by `scripts/release.py <app folder> prepare` (step 6). Leave the other fields (ids, `dateReleased`) alone
+   unless a release specifically needs them changed.
    `hpm-repository.json` only needs changing when a package is added or its description changes.
 3. **Changelog comment** at the top of the app's main `.groovy` file: append an entry for the new version.
    It's the running history of all releases. Follow the existing format:
@@ -31,6 +34,15 @@ the `location` URLs on `main`. A release is therefore a merge to `main` with the
 4. **Version in code**, where the app shows one (Schedule Manager: `state.version` in `titleVersion()`).
 5. **Docs**: the app's `README.md` (and the root `README.md` summary if the feature list changes). For Schedule
    Manager, also the in-app "Usage Notes" section in `mainPage()` when behavior visible to users changes.
+6. **GitHub release**, with `scripts/release.py` (run with `--dry-run` first to preview):
+   - `scripts/release.py apps/<app> prepare` points the manifest's `location`s at the new version's release. Commit
+     and push it with the rest of the release.
+   - `scripts/release.py apps/<app> publish` creates the release from HEAD (which must be pushed and clean), attaches
+     the committed code files and the manifest's release notes, then downloads each file back to check it. Run it on
+     the commit that will be merged, **before** merging: once the manifest is on `main`, HPM installs and updates
+     fail until the release exists. Merge commits keep that commit on `main`'s history.
+   - `scripts/release.py apps/<app> counts` shows downloads per release. HPM downloads every file once per install,
+     update or repair, so read one file's count (the child app's).
 
 ## Testing: there is a harness
 
