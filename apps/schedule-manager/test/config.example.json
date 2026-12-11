@@ -12,5 +12,9 @@
   "switch": "<Virtual Switch id>",
   "button": "<Virtual Button id>",
   "lock": "<Virtual Lock id>",
-  "door": "<Virtual Garage Door Controller id>"
+  "door": "<Virtual Garage Door Controller id>",
+  "rgbw": "<Virtual RGBW Light id>",
+  "dimmer": "<Virtual Dimmer id>",
+  "ct": "<Virtual Color Temperature Light id>",
+  "mindim": "<SM Test Min Dimmer device id>"
 }

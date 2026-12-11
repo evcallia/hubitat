@@ -10,6 +10,11 @@
 //   POST /testSettings {settings: {name: {value, type}}} -> app.updateSetting for each (value null removes it);
 //                                           returns the hub's modes and current mode
 //   POST /testModeChange {mode}             -> handleModeChange() with a simulated mode event (the hub's mode is not changed)
+//   POST /testDeviceCommand {deviceId, command, args} -> runs a command on a selected device (e.g. turning a light off mid-fade)
+//   GET  /testFades                         -> atomicState.fades (fades in progress)
+//   GET  /testTimeWindow                    -> getTimeWindowProblem(), with the hub's current minute of the day
+//                                           and today's sunrise/sunset minutes (for building windows around now);
+//                                           ?timeInput= also returns the minute the app reads from a saved time value
 // The OAuth token is logged as "SMTEST_TOKEN <token>" whenever updated() runs.
 
 // @@MAPPINGS
@@ -20,6 +25,9 @@
     path("/testDevice") { action: [GET: "testDevice"] }
     path("/testSettings") { action: [POST: "testSettings"] }
     path("/testModeChange") { action: [POST: "testModeChange"] }
+    path("/testDeviceCommand") { action: [POST: "testDeviceCommand"] }
+    path("/testFades") { action: [GET: "testFades"] }
+    path("/testTimeWindow") { action: [GET: "testTimeWindow"] }
 
 // @@METHODS
 def testButton() {
@@ -77,4 +85,22 @@ def testModeChange() {
     String before = state.lastMode
     handleModeChange([value: request.JSON?.mode?.toString()])
     render contentType: "application/json", data: JsonOutput.toJson([ok: true, previousMode: before, lastMode: state.lastMode])
+}
+
+def testDeviceCommand() {
+    def dev = findSelectedDevice(request.JSON?.deviceId)
+    if (!dev) return render(contentType: "application/json", data: JsonOutput.toJson([error: "device not selected"]))
+    invokeDeviceCommand(dev, request.JSON.command.toString(), (request.JSON.args ?: []) as List)
+    render contentType: "application/json", data: JsonOutput.toJson([ok: true])
+}
+
+def testFades() {
+    render contentType: "application/json", data: JsonOutput.toJson(atomicState.fades ?: [:])
+}
+
+def testTimeWindow() {
+    Map sun = getSunriseAndSunset()
+    render contentType: "application/json", data: JsonOutput.toJson([problem: getTimeWindowProblem(), now: getMinuteOfDay(new Date()),
+            sunrise: getMinuteOfDay(sun.sunrise), sunset: getMinuteOfDay(sun.sunset), timeZone: location.timeZone.ID,
+            parsed: params.timeInput ? getMinuteOfTimeInput(params.timeInput) : null])
 }

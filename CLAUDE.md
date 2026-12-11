@@ -69,6 +69,9 @@ without a login.
   escaped.
 - Input type `capability.*` lists every device. Changing an existing input's capability type (e.g. a capability list
   to `capability.*`) keeps the devices users already selected; verified with the upgrade test.
+- A `time` input is stored as text with the UTC offset of the day it was saved (`"2026-07-10T05:00:00.000-0700"`).
+  Read the clock time from the text; converting it with `toDateTime()` moves it by an hour after a DST change. The
+  hub re-bases a value to the current offset when it's saved, so a test can't plant a stale offset via settings.
 - Hubitat's dark mode sets `data-hubitat-theme="dark"` on `<html>` (theme can be forced with `?theme=dark` in the URL).
   Schedule Manager's colors are CSS variables (`--sm-*`) defined in `loadThemeCSS()` with light and dark values; use
   them instead of hard-coded colors in new table cells, popups and inline styles.

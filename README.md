@@ -10,6 +10,7 @@ Feel free to request features and I may or may not get to them. You're always we
 
 ### Schedule Manager
 - Timetable-based scheduling for switches, dimmers, window shades, buttons, locks, garage doors, and custom device commands (any device).
+- Dimmer schedules can set a color temperature or color and slowly fade to their level.
 - Supports static, sunrise/sunset, and Hub Variable times; copied or synchronized schedules across compatible devices.
 - Configuration, installation, and usage details are documented in [`apps/schedule-manager/README.md`](apps/schedule-manager/README.md).
 
