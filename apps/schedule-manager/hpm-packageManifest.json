@@ -13,7 +13,7 @@
       "id": "ae6dbcf3-7b18-4ecc-9fb7-418032ff8d19",
       "name": "Schedule Manager",
       "namespace": "evcallia",
-      "location": "https://raw.githubusercontent.com/evcallia/hubitat/refs/heads/main/apps/schedule-manager/schedule-manager-parent.groovy",
+      "location": "https://github.com/evcallia/hubitat/releases/download/Schedule_Manager_v3.9.0/schedule-manager-parent.groovy",
       "required": true,
       "oauth": false,
       "primary": true
@@ -22,7 +22,7 @@
       "id": "828acbeb-8fbb-41e6-9416-a1e94787ca98",
       "name": "Schedule Manager (Child App)",
       "namespace": "evcallia",
-      "location": "https://raw.githubusercontent.com/evcallia/hubitat/refs/heads/main/apps/schedule-manager/schedule-manager-child.groovy",
+      "location": "https://github.com/evcallia/hubitat/releases/download/Schedule_Manager_v3.9.0/schedule-manager-child.groovy",
       "required": true,
       "oauth": true,
       "primary": false
