@@ -1,6 +1,6 @@
 # Schedule Manager
 
-[![Downloads](https://img.shields.io/github/downloads/evcallia/hubitat/schedule-manager-child.groovy?displayAssetName=false&label=downloads)](https://github.com/evcallia/hubitat/releases)
+[![lifetime downloads since v3.9.0](https://img.shields.io/github/downloads/evcallia/hubitat/schedule-manager-child.groovy?displayAssetName=false&label=lifetime%20downloads%20since%20v3.9.0)](https://github.com/evcallia/hubitat/releases)
 
 ## Overview
 This app provides a timetable for scheduling device states, levels, positions, and actions. Each device can have any number of schedules, and schedules can be copied or kept synchronized across compatible devices.

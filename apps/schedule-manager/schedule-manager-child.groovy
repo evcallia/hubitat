@@ -103,6 +103,7 @@
  *                     - A fade stops when the light is turned off or its level is changed; option to skip the fade if the light is already on/off
  *                     - Activation switches: select several switches, each with its own on/off toggle
  *                     - Option to only run schedules between two times (each a time, or sunrise/sunset with an offset)
+ *                     - Popups scroll when they're taller than the window, so Save stays reachable
  *                     - Listed under Automations instead of Apps (Hubitat 2.5 and later)
  */
 
@@ -1981,6 +1982,12 @@ String loadCSS() {
                 max-width: 400px;
                 width: 90%;
                 position: relative;
+                /* Tall popups (e.g. light settings with every option open) scroll inside; the title and buttons stay visible */
+                max-height: calc(100vh - 32px);
+                max-height: calc(100dvh - 32px);
+                box-sizing: border-box;
+                display: flex;
+                flex-direction: column;
             }
             .popup-title {
                 font-size: 18px;
@@ -1989,11 +1996,16 @@ String loadCSS() {
                 margin-bottom: 15px;
                 padding-bottom: 10px;
                 border-bottom: 1px solid var(--sm-border-light);
+                flex-shrink: 0;
             }
             .popup-content {
                 margin-bottom: 20px;
+                overflow-y: auto;
+                min-height: 0;
+                flex: 1 1 auto;
             }
             .popup-buttons {
+                flex-shrink: 0;
                 display: flex;
                 justify-content: flex-end;
                 gap: 10px;

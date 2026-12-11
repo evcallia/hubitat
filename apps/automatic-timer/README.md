@@ -1,5 +1,7 @@
 # Automatic Timer
 
+[![lifetime downloads since v1.1.1](https://img.shields.io/github/downloads/evcallia/hubitat/automatic-timer-child.groovy?displayAssetName=false&label=lifetime%20downloads%20since%20v1.1.1)](https://github.com/evcallia/hubitat/releases)
+
 ## Overview
 This app is designed to be used as a timer to automatically turn on/off a switch after a configurable
 amount of time. Optionally, you may configure an override switch which prevents the timer from running.

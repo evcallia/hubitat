@@ -13,7 +13,7 @@
       "id": "9671d258-3dcb-4f16-a9cf-e6d144331593",
       "name": "Automatic Timer",
       "namespace": "evcallia",
-      "location": "https://raw.githubusercontent.com/evcallia/hubitat/refs/heads/main/apps/automatic-timer/automatic-timer-parent.groovy",
+      "location": "https://github.com/evcallia/hubitat/releases/download/Automatic_Timer_v1.1.1/automatic-timer-parent.groovy",
       "required": true,
       "oauth": false,
       "primary": true
@@ -22,7 +22,7 @@
       "id": "41d90e16-c737-47ad-b5a3-f47f5ae00a65",
       "name": "Automatic Timer (Child App)",
       "namespace": "evcallia",
-      "location": "https://raw.githubusercontent.com/evcallia/hubitat/refs/heads/main/apps/automatic-timer/automatic-timer-child.groovy",
+      "location": "https://github.com/evcallia/hubitat/releases/download/Automatic_Timer_v1.1.1/automatic-timer-child.groovy",
       "required": true,
       "oauth": false,
       "primary": false
