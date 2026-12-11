@@ -7,8 +7,10 @@
 //   POST /testReset   {devices: {id: type}} -> one default schedule per selected device; unlisted devices get the inferred type
 //   GET  /testState                         -> state.devices
 //   GET  /testDevice?deviceId=              -> current attribute values of a selected device
-//   POST /testSettings {settings: {name: {value, type}}} -> app.updateSetting for each (value null removes it);
-//                                           returns the hub's modes and current mode
+//   POST /testSettings {settings: {name: {value, type}}, clearState: [keys], read: [names]}
+//                                           -> app.updateSetting for each (value null removes it), after removing
+//                                           the listed state keys; returns those settings and any listed in read,
+//                                           plus the hub's modes and current mode
 //   POST /testModeChange {mode}             -> handleModeChange() with a simulated mode event (the hub's mode is not changed)
 //   POST /testDeviceCommand {deviceId, command, args} -> runs a command on a selected device (e.g. turning a light off mid-fade)
 //   GET  /testFades                         -> atomicState.fades (fades in progress)
@@ -70,13 +72,14 @@ def testDevice() {
 
 def testSettings() {
     Map wanted = request.JSON?.settings ?: [:]
+    (request.JSON?.clearState ?: []).each { state.remove(it.toString()) }
     wanted.each { name, spec ->
         if (spec?.value == null) app.removeSetting(name.toString())
         else app.updateSetting(name.toString(), [value: spec.value, type: spec.type.toString()])
     }
     if (request.JSON?.updated) updated()
     Map current = [:]
-    wanted.keySet().each { name -> current[name] = settings[name.toString()] }
+    (wanted.keySet() + (request.JSON?.read ?: [])).each { name -> current[name] = settings[name.toString()]?.toString() }
     render contentType: "application/json", data: JsonOutput.toJson([ok: true, settings: current,
             currentMode: location.mode?.toString(), modes: location.modes*.name])
 }

@@ -872,11 +872,12 @@ def suite_fade(hub, r, d):
 
 
 def suite_activation(hub, r, d):
-    """Activation switches: every selected switch must be in its chosen state for schedules to run."""
+    """Activation switches: every selected switch must be in its chosen state (an on/off toggle per switch)."""
     a, sw, ct = d["A"], d["SW"], d["CT"]
     hub.reset(d["custom_fixture"])
     sa = hub.sched(a)
     hub.save(a, sa, "startClean", [])
+    on_sw, on_ct = f"activationSwitchOn_{sw}", f"activationSwitchOn_{ct}"
 
     def runs(label, expected):
         before = hub.calls(a)
@@ -887,52 +888,62 @@ def suite_activation(hub, r, d):
             time.sleep(3)
             r.check(label, hub.calls(a) == before)
 
-    def set_switches(sw_state, ct_state):
+    def set_switches(sw_state, ct_state=None):
         hub.command(sw, sw_state)
-        hub.command(ct, ct_state)
         hub.wait_attr(sw, "switch", sw_state)
-        hub.wait_attr(ct, "switch", ct_state)
+        if ct_state:
+            hub.command(ct, ct_state)
+            hub.wait_attr(ct, "switch", ct_state)
+
+    def toggles():
+        return hub.call("testSettings", {"settings": {}, "read": [on_sw, on_ct]})["settings"]
 
     try:
-        # One switch: the existing setting, unchanged
-        hub.settings({"switchActivationBool": {"value": True, "type": "bool"},
-                      "activationSwitch": {"value": sw, "type": "capability.switch"},
-                      "activationSwitchOnOff": {"value": "on", "type": "enum"}}, updated=True)
-        set_switches("on", "on")
-        runs("one switch, set: runs", True)
-        set_switches("off", "on")
-        runs("one switch, not set: skipped", False)
+        # A 3.8.0 install: one switch (a single device) with its state in the old enum
+        hub.call("testSettings", {"settings": {
+            "switchActivationBool": {"value": True, "type": "bool"},
+            "activationSwitch": {"value": sw, "type": "capability.switch"},
+            "activationSwitchOnOff": {"value": "off", "type": "enum"},
+            on_sw: {"value": None}, on_ct: {"value": None}},
+            "clearState": ["activationSwitchesMigrated"]})
+        set_switches("off")
+        runs("3.8.0 setting (one switch, must be off), switch off: runs", True)
+        r.check("3.8.0 setting copied to the switch's toggle", toggles().get(on_sw) == "false", toggles())
+        set_switches("on")
+        runs("3.8.0 setting, switch on: skipped", False)
 
-        # Two switches with different states, like 'Override is off AND Morning Swim is on'
-        hub.settings({"activationSwitch_2": {"value": ct, "type": "capability.switch"},
-                      "activationSwitchOnOff_2": {"value": "off", "type": "enum"}}, updated=True)
-        set_switches("on", "off")
+        # Several switches, each with its own state, like 'Override is off AND Morning Swim is on'
+        hub.settings({"activationSwitch": {"value": [sw, ct], "type": "capability.switch"},
+                      on_sw: {"value": False, "type": "bool"}, on_ct: {"value": True, "type": "bool"}}, updated=True)
+        set_switches("off", "on")
         runs("two switches, both set: runs", True)
-        set_switches("on", "on")
-        runs("two switches, second not set: skipped", False)
         set_switches("off", "off")
+        runs("two switches, second not set: skipped", False)
+        set_switches("on", "on")
         runs("two switches, first not set: skipped", False)
 
-        # A row with a switch but no state is treated as not set (logged)
-        hub.settings({"activationSwitchOnOff_2": {"value": None}}, updated=True)
-        set_switches("on", "off")
-        runs("second switch without an on/off choice: skipped", False)
+        # A switch without a toggle value needs to be on (the toggle's default), even with the old enum still saved
+        hub.settings({on_ct: {"value": None}}, updated=True)
+        set_switches("off", "on")
+        runs("switch without a toggle value: must be on (on: runs)", True)
+        set_switches("off", "off")
+        runs("switch without a toggle value: must be on (off: skipped)", False)
 
-        # Removing the second switch goes back to one condition
-        hub.settings({"activationSwitch_2": {"value": None}}, updated=True)
-        set_switches("on", "on")
-        runs("second switch removed: only the first counts", True)
+        # Deselecting a switch drops its toggle when saved; only the remaining switch counts
+        hub.settings({on_ct: {"value": True, "type": "bool"}}, updated=False)
+        hub.settings({"activationSwitch": {"value": [sw], "type": "capability.switch"}}, updated=True)
+        r.check("deselected switch's toggle removed", toggles().get(on_ct) is None, toggles())
+        set_switches("off", "off")
+        runs("switch removed: only the remaining one counts", True)
 
-        # A later row works without the rows before it
-        hub.settings({"activationSwitch_3": {"value": ct, "type": "capability.switch"},
-                      "activationSwitchOnOff_3": {"value": "on", "type": "enum"}}, updated=True)
-        set_switches("on", "off")
-        runs("third row counts too", False)
+        # Option on with no switches selected: nothing runs
+        hub.settings({"activationSwitch": {"value": None}}, updated=True)
+        runs("no switch selected: skipped", False)
     finally:
-        hub.settings({"switchActivationBool": {"value": False, "type": "bool"},
-                      "activationSwitch": {"value": None}, "activationSwitchOnOff": {"value": None},
-                      "activationSwitch_2": {"value": None}, "activationSwitchOnOff_2": {"value": None},
-                      "activationSwitch_3": {"value": None}, "activationSwitchOnOff_3": {"value": None}}, updated=True)
+        hub.call("testSettings", {"settings": {
+            "switchActivationBool": {"value": False, "type": "bool"},
+            "activationSwitch": {"value": None}, "activationSwitchOnOff": {"value": None},
+            on_sw: {"value": None}, on_ct: {"value": None}}, "updated": True})
 
 
 def suite_timewindow(hub, r, d):

@@ -22,8 +22,8 @@ See below for features and advanced options.
    - [Optional] Restore devices to latest schedule when mode changes to a selected mode
      - [Optional] Only restore when coming from an unselected mode (e.g. Away -> Evening restores, Evening -> Night doesn't)
 2. [Optional] Configure switches which must be set for schedules to be applied
-   - Each switch has its own required state (on or off), e.g. "Override is off" and "Morning Swim is on"; all of them
-     must match. After choosing a switch, a row for another one appears.
+   - Select any number of switches; each gets an on/off toggle for its required state, e.g. "Override must be off"
+     and "Morning Swim must be on". All of them must match.
 3. [Optional] Only run schedules between two times, e.g. 5:00 AM to sunrise
    - Each end is a time, or sunrise/sunset with an offset in minutes
    - A window that ends before it starts runs overnight (e.g. 22:00 to 06:00); the same start and end means all day

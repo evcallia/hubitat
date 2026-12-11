@@ -6,7 +6,7 @@ the same code paths as the UI, and a test driver records exactly what each comma
 
 | Suite | What it covers |
 |---|---|
-| `tests/api_test.py` | Command metadata, validation, saving, the table, running commands (argument types as received by the driver), blank optional parameters, copy/link (including changing a linked command), restore (including type changes through Custom), mode restrictions and "only restore when coming from an unselected mode" (simulated mode events; the hub's mode is never changed), Button/Lock/Door popups, Switch regression, dimmer color temperature/color and fades (`light`, `fade`, `lightcopy`), activation switches (`activation`), the time window, including sunrise/sunset ends and mode-change restores (`timewindow`), and optionally a real scheduled run (`--cron`) |
+| `tests/api_test.py` | Command metadata, validation, saving, the table, running commands (argument types as received by the driver), blank optional parameters, copy/link (including changing a linked command), restore (including type changes through Custom), mode restrictions and "only restore when coming from an unselected mode" (simulated mode events; the hub's mode is never changed), Button/Lock/Door popups, Switch regression, dimmer color temperature/color and fades (`light`, `fade`, `lightcopy`), activation switches, including the 3.8.0 single-switch setting (`activation`), the time window, including sunrise/sunset ends and mode-change restores (`timewindow`), and optionally a real scheduled run (`--cron`) |
 | `tests/ui_popup_test.js` | The custom command, button action, lock/door action, light settings (level/color/fade), type-change confirmation and copy "skipped targets" popups: the real page script from the child app runs in jsdom against the live test instance |
 
 Each suite resets its own fixtures, so runs are repeatable.
@@ -33,7 +33,7 @@ test/
 | `POST /testReset {devices: {id: type}}` | Gives every selected device one default schedule. Listed devices get the given type; the rest get the type the app infers for a newly selected device |
 | `GET /testState` | `state.devices` |
 | `GET /testDevice?deviceId=` | Current attributes of a selected device |
-| `POST /testSettings {settings: {name: {value, type}}, updated}` | `app.updateSetting` for each (a null value removes it), then optionally `updated()`. Returns the hub's modes and current mode |
+| `POST /testSettings {settings: {name: {value, type}}, updated, clearState, read}` | Removes the `clearState` state keys (e.g. a one-time migration flag), then `app.updateSetting` for each setting (a null value removes it), then optionally `updated()`. Returns those settings and any named in `read`, plus the hub's modes and current mode |
 | `POST /testDeviceCommand {deviceId, command, args}` | Runs a command on a selected device (e.g. turning a light off during a fade) |
 | `GET /testFades` | `atomicState.fades`, the fades in progress |
 | `GET /testTimeWindow` | The time window check (`problem`, null inside the window), with the hub's current minute of the day and today's sunrise/sunset; `?timeInput=` also returns the minute the app reads from a saved time value |

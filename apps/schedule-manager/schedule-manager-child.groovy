@@ -101,7 +101,7 @@
  *                     - Dimmer schedules: option to fade slowly from a start level (or the current level) to the schedule's level
  *                     - Dimmer level, color and fade are set in one popup; the table shows the color and fade under the level
  *                     - A fade stops when the light is turned off or its level is changed; option to skip the fade if the light is already on/off
- *                     - Activation switches: require more than one switch, each on or off
+ *                     - Activation switches: select several switches, each with its own on/off toggle
  *                     - Option to only run schedules between two times (each a time, or sunrise/sunset with an offset)
  *                     - Listed under Automations instead of Apps (Hubitat 2.5 and later)
  */
@@ -231,16 +231,13 @@ def mainPage() {
             }
             input name: "switchActivationBool", type: "bool", title: getFormat("important2", "<b>Only run schedules when specific switches are set</b><br><small>Every selected switch must be in its chosen state.</small>"), defaultValue: false, submitOnChange: true, style: 'margin-left:10px'
             if (switchActivationBool) {
-                input name: "activationSwitch", type: "capability.switch", title: getFormat("important2", "Select required switch for activation"), submitOnChange: true, style: 'margin-left:70px', multiple: false, required: true
-                input name: "activationSwitchOnOff", type: "enum", title: getFormat("important2", "on or off?"), submitOnChange: true, style: 'margin-left:70px', multiple: false, required: true, options: ["on", "off"]
-                // More switches: rows 2 and up, with one empty row after the last one used
-                int lastUsedRow = (2..MAX_ACTIVATION_SWITCHES).findAll { settings["activationSwitch_${it}"] }.max() ?: 1
-                for (int row = 2; row <= Math.min(lastUsedRow + 1, MAX_ACTIVATION_SWITCHES); row++) {
-                    boolean used = settings["activationSwitch_${row}"] != null
-                    input name: "activationSwitch_${row}", type: "capability.switch", title: getFormat("important2", "Another required switch (optional)"), submitOnChange: true, style: 'margin-left:70px', multiple: false, required: false
-                    if (used) {
-                        input name: "activationSwitchOnOff_${row}", type: "enum", title: getFormat("important2", "on or off?"), submitOnChange: true, style: 'margin-left:70px', multiple: false, required: true, options: ["on", "off"]
-                    }
+                migrateActivationSwitchStates()
+                removeUnusedActivationSwitchStates()  // a deselected switch's toggle goes away now, not at Done
+                input name: "activationSwitch", type: "capability.switch", title: getFormat("important2", "Select required switches for activation"), submitOnChange: true, style: 'margin-left:70px', multiple: true, required: true
+                getActivationSwitches().each { dev ->
+                    boolean on = settings["activationSwitchOn_${dev.id}"] != false
+                    String states = on ? "<b>on</b>/off" : "on/<b>off</b>"
+                    input name: "activationSwitchOn_${dev.id}", type: "bool", title: getFormat("important2", "${dev.displayName} must be ${states}"), defaultValue: true, submitOnChange: true, style: 'margin-left:130px'
                 }
             }
             input name: "timeWindowBool", type: "bool", title: getFormat("important2", "<b>Only run schedules between two times?</b><br><small>Each end is a time, or sunrise/sunset with an offset. A window that ends before it starts runs overnight (e.g. 22:00 to 06:00).</small>"), defaultValue: false, submitOnChange: true, style: 'margin-left:10px'
@@ -3765,39 +3762,56 @@ private boolean activationSwitchConditionMet() {
     return getActivationSwitchProblem() == null
 }
 
-@Field static final int MAX_ACTIVATION_SWITCHES = 10
-
 // Why the activation switches don't allow schedules to run (e.g. "Morning Swim is off instead of on"),
 // or null when every selected switch is in its required state (or the option is off).
-// The first switch (activationSwitch) is required; rows 2 and up count only when a switch is selected.
+// Each switch's state is the bool activationSwitchOn_<id>: true or unset means on, false means off.
 private String getActivationSwitchProblem() {
     if (!switchActivationBool) return null
 
-    if (!activationSwitch) {
+    migrateActivationSwitchStates()
+    List switches = getActivationSwitches()
+    if (!switches) {
         logWarn "Activation switch condition is enabled, but no activation switch is available"
         return "no activation switch is available"
     }
-    List<Map> conditions = [[device: activationSwitch, state: activationSwitchOnOff]]
-    for (int row = 2; row <= MAX_ACTIVATION_SWITCHES; row++) {
-        def device = settings["activationSwitch_${row}"]
-        if (device) conditions << [device: device, state: settings["activationSwitchOnOff_${row}"]]
-    }
-
-    for (Map condition : conditions) {
-        if (!condition.state) {
-            logWarn "Activation switch ${condition.device} has no required on/off state selected"
-            return "${condition.device} has no required on/off state selected".toString()
-        }
-        String currentState = condition.device.currentValue("switch")?.toString()
+    for (def dev : switches) {
+        String required = settings["activationSwitchOn_${dev.id}"] == false ? "off" : "on"
+        String currentState = dev.currentValue("switch")?.toString()
         if (currentState == null) {
-            logWarn "Activation switch ${condition.device} did not report a current switch state"
-            return "${condition.device} did not report a switch state".toString()
+            logWarn "Activation switch ${dev} did not report a current switch state"
+            return "${dev} did not report a switch state".toString()
         }
-        if (currentState != condition.state.toString()) {
-            return "${condition.device} is ${currentState} instead of ${condition.state}".toString()
+        if (currentState != required) {
+            return "${dev} is ${currentState} instead of ${required}".toString()
         }
     }
     return null
+}
+
+// activationSwitch was a single device before 3.9.0; it may still hold one device instead of a list
+private List getActivationSwitches() {
+    def selected = settings.activationSwitch
+    if (selected == null) return []
+    return (selected instanceof Collection) ? (selected as List).findAll { it != null } : [selected]
+}
+
+// Before 3.9.0 there was one switch, with its required state in the enum activationSwitchOnOff. Copies that
+// state to the switch's on/off toggle, once. activationSwitchOnOff is left in place so the older code still works.
+private void migrateActivationSwitchStates() {
+    if (state.activationSwitchesMigrated) return
+    if (activationSwitchOnOff) {
+        getActivationSwitches().each { dev ->
+            String name = "activationSwitchOn_${dev.id}"
+            if (settings[name] == null) app.updateSetting(name, [value: activationSwitchOnOff.toString() == "on", type: "bool"])
+        }
+    }
+    state.activationSwitchesMigrated = true
+}
+
+// Drops the on/off toggles of switches that are no longer selected
+private void removeUnusedActivationSwitchStates() {
+    Set<String> keep = getActivationSwitches().collect { "activationSwitchOn_${it.id}".toString() } as Set
+    settings.keySet().findAll { it.startsWith("activationSwitchOn_") && !keep.contains(it) }.each { app.removeSetting(it) }
 }
 
 @Field static final List<String> TIME_WINDOW_TYPES = ["Time", "Sunrise", "Sunset"]
@@ -5232,6 +5246,7 @@ def updated() {  // runs every 'Done' on already installed app
     unsubscribe()
     unschedule()  // cancels all (or one) scheduled jobs including runIn, switchHandler, refreshVariables
     removeAllInUseGlobalVar()  // remove all in use global Hub Variables
+    removeUnusedActivationSwitchStates()
     refreshVariables()
     buildCron()  // build schedules
     initialize()  // set schedules and subscribes
