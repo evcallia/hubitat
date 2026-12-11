@@ -19,18 +19,19 @@ therefore a GitHub release plus a merge to `main` with these updated together:
    - MINOR: new features
    - PATCH: bug fixes only
 2. **`hpm-packageManifest.json`** in the app folder: normally only `version` and `releaseNotes` change. `releaseNotes`
-   is a single-line JSON string with a `\n` before each line, e.g.
-   `"- Add X\n- Bug fix for Y"`. It replaces the previous release's notes; it isn't appended to them. The `location`s
+   is a single-line JSON string with a `\n` before each line (see **Release notes** below for the wording), e.g.
+   `"- Add X\n  - Detail about X\n- Fix Y"`. It replaces the previous release's notes; it isn't appended to them. The `location`s
    are set by `scripts/release.py <app folder> prepare` (step 6). Leave the other fields (ids, `dateReleased`) alone
    unless a release specifically needs them changed.
    `hpm-repository.json` only needs changing when a package is added or its description changes.
 3. **Changelog comment** at the top of the app's main `.groovy` file: append an entry for the new version.
    It's the running history of all releases. Follow the existing format:
    ```
-    *  3.8.0 - 2026-12-08 - First change
+    *  3.9.0 - 2026-12-10 - First change
+    *                       - Detail about the first change
     *                     - Second change
    ```
-   The release notes in the manifest are normally the same lines as this entry.
+   The lines are the release notes, word for word (see below).
 4. **Version in code**, where the app shows one (Schedule Manager: `state.version` in `titleVersion()`).
 5. **Docs**: the app's `README.md` (and the root `README.md` summary if the feature list changes). For Schedule
    Manager, also the in-app "Usage Notes" section in `mainPage()` when behavior visible to users changes.
@@ -43,6 +44,21 @@ therefore a GitHub release plus a merge to `main` with these updated together:
      fail until the release exists. Merge commits keep that commit on `main`'s history.
    - `scripts/release.py apps/<app> counts` shows downloads per release. HPM downloads every file once per install,
      update or repair, so read one file's count (the child app's).
+
+**Release notes** are written once and used word for word in three places: the changelog entry, the manifest's
+`releaseNotes` (which `publish` also uses for the GitHub release), and the PR description (one `## <App> <version>`
+list per app, after any `Closes #N` line; nothing else in the PR body). Style:
+- One bulleted list per app of the new features and fixes, written for users and kept high level: what they can do
+  now, not how it works.
+- A sub-bullet (indented two spaces) only for information that matters to users about that item, e.g. an option they
+  might miss or that existing settings carry over. Most items have none.
+- Example:
+  ```
+  - Dimmer schedules can set a color temperature or color on lights that support it
+    - Optional fade from a start level (or the light's current level) over a set time, with an option to skip it if the light is already on or off
+  - Popups scroll when they're taller than the window, so Save stays reachable
+  ```
+- Fixes to features that haven't been released yet aren't separate items; fold them into the feature.
 
 ## Testing: there is a harness
 

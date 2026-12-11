@@ -97,12 +97,14 @@
  *                     - Device type change confirmation and copy "skipped targets" messages use the app's popup instead of browser dialogs
  *                     - Support Hubitat's dark mode in the schedule table, popups and settings text
  *                     - Option to restore after a mode change only when coming from an unselected mode (e.g. Away -> Evening, not Evening -> Night)
- *  3.9.0 - 2026-12-10 - Dimmer schedules: set a color temperature or color for lights that support it
- *                     - Dimmer schedules: option to fade slowly from a start level (or the current level) to the schedule's level
- *                     - Dimmer level, color and fade are set in one popup; the table shows the color and fade under the level
- *                     - A fade stops when the light is turned off or its level is changed; option to skip the fade if the light is already on/off
- *                     - Activation switches: select several switches, each with its own on/off toggle
- *                     - Option to only run schedules between two times (each a time, or sunrise/sunset with an offset)
+ *  3.9.0 - 2026-12-10 - Dimmer schedules can set a color temperature or color on lights that support it
+ *                       - Optional fade from a start level (or the light's current level) over a set time, with an option to skip it if the light is already on or off
+ *                       - A fade stops when the light is turned off or its level is changed
+ *                     - Level, color and fade are set in one popup, and the table shows them under the level
+ *                     - Activation switches: select several switches, each with its own required on/off state
+ *                       - An existing activation switch and its on/off setting carry over
+ *                     - Option to only run schedules between two times (a time, or sunrise/sunset with an offset)
+ *                       - Restores after a reboot or mode change only happen inside the window
  *                     - Popups scroll when they're taller than the window, so Save stays reachable
  *                     - Listed under Automations instead of Apps (Hubitat 2.5 and later)
  */
